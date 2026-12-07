@@ -188,7 +188,8 @@ function renderData() {
       <div class="field"><label for="fPhone">Cellulare (WhatsApp)</label><input id="fPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="333 123 4567" required value="${esc(r.phone || '')}"></div>
       <div class="field"><label for="fNotes">Note <span class="muted small">(facoltative)</span></label><input id="fNotes" maxlength="300" placeholder="Es. sfumatura bassa"></div>
       <div class="field"><label class="check"><input type="checkbox" id="fPrivacy"> <span class="small">Ho letto l'<a href="#" id="privLink">informativa privacy</a> e acconsento all'uso di nome e numero per gestire la prenotazione.</span></label></div>
-      <div class="row between" style="margin-top:20px">${backBtn()}<button class="btn primary" id="sendBtn" type="submit">Conferma prenotazione</button></div>
+      <div class="row between" style="margin-top:20px">${backBtn()}<button class="btn ${D.settings.whatsapp ? 'wa' : 'primary'}" id="sendBtn" type="submit">${sendLabel()}</button></div>
+      ${D.settings.whatsapp ? `<p class="small muted center" style="margin-top:10px">Si aprirà WhatsApp con il messaggio già scritto: premi <b>Invia</b> per avvisare il negozio.</p>` : ''}
     </form>`;
   $('#privLink').onclick = (e) => { e.preventDefault(); showPrivacy(); };
   $('#backBtn').onclick = (e) => { e.preventDefault(); back(); };
@@ -199,6 +200,8 @@ function renderData() {
     if (phone.length < 10 || phone.length > 15) return toast('Controlla il numero di cellulare', 'err');
     if (!$('#fPrivacy').checked) return toast('Spunta la casella della privacy per continuare', 'err');
     const btn = $('#sendBtn'); btn.disabled = true; btn.textContent = 'Invio in corso…';
+    // La finestra di WhatsApp va aperta subito al tocco, altrimenti il telefono la blocca
+    const waWin = D.settings.whatsapp ? window.open('', '_blank') : null;
     try {
       let res;
       if (!configured) {
@@ -212,23 +215,34 @@ function renderData() {
         res = data;
       }
       try { localStorage.setItem('hairlab_cliente', JSON.stringify({ name, phone: $('#fPhone').value.trim() })); } catch {}
-      renderResult(res, name);
+      let opened = false;
+      if (waWin && !waWin.closed) { try { waWin.location.href = waShop(waMessage(res, name)); opened = true; } catch {} }
+      renderResult(res, name, opened);
     } catch (err) {
+      try { waWin?.close(); } catch {}
       const m = errMsg(err);
       toast(m, 'err');
-      btn.disabled = false; btn.textContent = 'Conferma prenotazione';
+      btn.disabled = false; btn.innerHTML = sendLabel();
       if (/occupato|più prenotabile|chiuso/i.test(m)) { st.slot = null; st.step = 2; renderWizard(); }
     }
   };
 }
 
-function renderResult(res, name) {
+const WA_ICON = '<svg class="icon" viewBox="0 0 24 24" fill="currentColor"><use href="#wa-icon"/></svg>';
+const sendLabel = () => (D.settings.whatsapp ? `${WA_ICON} Prenota e invia su WhatsApp` : 'Conferma prenotazione');
+function waMessage(res, name) {
+  const s = D.settings;
+  const when = `${fmtDate(res.start_at)} alle ${fmtTime(res.start_at)}`;
+  return res.status === 'confirmed'
+    ? `Ciao ${s.shop_name}! Ho appena prenotato online: ${res.service_name}, ${when}. Nome: ${name}.${res.id ? ' (Prenotazione n. ' + res.id + ')' : ''}`
+    : `Ciao ${s.shop_name}! Ho inviato una richiesta di prenotazione: ${res.service_name}, ${when}. Nome: ${name}.${res.id ? ' (Richiesta n. ' + res.id + ')' : ''} Attendo conferma, grazie!`;
+}
+
+function renderResult(res, name, opened = false) {
   const s = D.settings;
   const ok = res.status === 'confirmed';
   const when = `${fmtDate(res.start_at)} alle ${fmtTime(res.start_at)}`;
-  const msg = ok
-    ? `Ciao ${s.shop_name}! Ho appena prenotato online: ${res.service_name}, ${when}. Nome: ${name}.${res.id ? ' (Prenotazione n. ' + res.id + ')' : ''}`
-    : `Ciao ${s.shop_name}! Ho inviato una richiesta di prenotazione: ${res.service_name}, ${when}. Nome: ${name}.${res.id ? ' (Richiesta n. ' + res.id + ')' : ''} Attendo conferma, grazie!`;
+  const msg = waMessage(res, name);
   const ev = { title: `${res.service_name} – ${s.shop_name}`, start: res.start_at, end: res.end_at, location: s.address, description: `Prenotazione ${s.shop_name}${D.staff.length > 1 ? ' con ' + res.staff_name : ''}` };
   $('#wizard').innerHTML = `<div class="result">
       <div class="big">${ok ? '✅' : '⏳'}</div>
@@ -237,8 +251,10 @@ function renderResult(res, name) {
       ${ok ? '' : `<p class="muted small">Hai già un appuntamento in questa settimana, quindi il barbiere deve approvare questa richiesta. Ti risponderà su WhatsApp.</p>`}
     </div>
     <div class="stack">
-      ${s.whatsapp ? `<a class="btn wa block" href="${waShop(msg)}" target="_blank" rel="noopener"><svg class="icon" viewBox="0 0 24 24" fill="currentColor"><use href="#wa-icon"/></svg> ${ok ? 'Invia la conferma su WhatsApp' : 'Avvisa il negozio su WhatsApp'}</a>
-      <p class="small muted center" style="margin-top:6px">Così il negozio ha il tuo contatto e può avvisarti in caso di cambiamenti.</p>` : ''}
+      ${s.whatsapp ? `<div class="card center" style="border-color:var(--green)">
+        <p style="margin:0 0 10px"><b>${opened ? 'Hai premuto Invia su WhatsApp?' : 'Ultimo passo: avvisa il negozio su WhatsApp'}</b><br>
+        <span class="small muted">${opened ? 'Se WhatsApp non si è aperto o hai chiuso senza inviare, tocca qui:' : 'Tocca il pulsante e poi premi Invia.'}</span></p>
+        <a class="btn wa block" href="${waShop(msg)}" target="_blank" rel="noopener">${WA_ICON} ${opened ? 'Riapri WhatsApp' : 'Invia su WhatsApp'}</a></div>` : ''}
       ${ok ? `<a class="btn block" href="${icsFile(ev)}" download="appuntamento-${s.shop_name.toLowerCase()}.ics">📅 Aggiungi al calendario (con promemoria)</a>
       <a class="btn ghost block" href="${googleCalLink(ev)}" target="_blank" rel="noopener">Google Calendar</a>` : ''}
       <button class="btn ghost block" id="againBtn">Nuova prenotazione</button>
