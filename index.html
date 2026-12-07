@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Hairlab – Barber shop · Prenota online</title>
+  <meta name="description" content="Listino prezzi, servizi e prenotazione online di Hairlab. Conferma su WhatsApp.">
+  <meta name="theme-color" content="#121212">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💈</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Oswald:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <div class="pole"></div>
+
+  <header class="hero">
+    <div class="wrap">
+      <h1 class="logo" id="shopName">HAIRLAB</h1>
+      <p class="sub">Barber shop</p>
+      <div class="row">
+        <a class="btn primary" href="#prenota">✂️ Prenota online</a>
+        <a class="btn wa" id="heroWa" href="#" target="_blank" rel="noopener">
+          <svg class="icon" viewBox="0 0 24 24" fill="currentColor"><use href="#wa-icon"/></svg> Scrivici su WhatsApp
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <section class="block" id="listino">
+    <div class="wrap">
+      <h2>Listino prezzi</h2>
+      <p class="muted small">Tocca un servizio per prenotarlo.</p>
+      <ul class="price-list" id="priceList"><li class="loader">Caricamento…</li></ul>
+    </div>
+  </section>
+
+  <section class="block" id="prenota">
+    <div class="wrap">
+      <h2>Prenota</h2>
+      <div id="wizard"><div class="loader">Caricamento…</div></div>
+    </div>
+  </section>
+
+  <section class="block" id="info">
+    <div class="wrap info-grid">
+      <div class="card">
+        <h3>Orari</h3>
+        <table class="hours-table" id="hoursTable"></table>
+        <p class="small muted" id="closureNote"></p>
+      </div>
+      <div class="card">
+        <h3>Dove siamo</h3>
+        <p id="address" class="muted">—</p>
+        <div class="stack">
+          <a class="btn ghost block hidden" id="mapsBtn" target="_blank" rel="noopener">📍 Apri in Maps</a>
+          <a class="btn ghost block hidden" id="callBtn">📞 Chiama</a>
+          <a class="btn ghost block hidden" id="igBtn" target="_blank" rel="noopener">📸 Instagram</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap">
+      <p><span id="footName">Hairlab</span> · <a href="#" id="privacyLink">Privacy</a> · <a href="admin.html">Area riservata</a></p>
+    </div>
+  </footer>
+
+  <a class="wa-float" id="waFloat" href="#" target="_blank" rel="noopener" aria-label="Scrivici su WhatsApp">
+    <svg viewBox="0 0 24 24"><use href="#wa-icon"/></svg>
+  </a>
+
+  <svg width="0" height="0" style="position:absolute">
+    <symbol id="wa-icon" viewBox="0 0 24 24"><path d="M17.5 14.4c-.3-.1-1.8-.9-2-1s-.5-.1-.7.1-.8 1-1 1.2-.4.2-.7.1c-.3-.1-1.3-.5-2.4-1.5-.9-.8-1.5-1.8-1.7-2.1-.2-.3 0-.5.1-.6l.5-.5c.1-.2.2-.3.3-.5.1-.2 0-.4 0-.5l-1-2.3c-.2-.6-.5-.5-.7-.5h-.6c-.2 0-.5.1-.8.4-.3.3-1 1-1 2.5s1.1 2.9 1.2 3.1c.1.2 2.1 3.2 5.1 4.5.7.3 1.3.5 1.7.6.7.2 1.4.2 1.9.1.6-.1 1.8-.7 2-1.4.2-.7.2-1.3.2-1.4-.1-.1-.3-.2-.6-.3zM12 21.8c-1.8 0-3.5-.5-5-1.4l-.4-.2-3.7 1 1-3.6-.2-.4c-1-1.6-1.5-3.4-1.5-5.2 0-5.4 4.4-9.8 9.8-9.8 2.6 0 5.1 1 6.9 2.9 1.8 1.8 2.9 4.3 2.9 6.9 0 5.4-4.4 9.8-9.8 9.8zm8.4-18.2C18.1 1.3 15.2.1 12 .1 5.5.1.2 5.4.2 11.9c0 2.1.5 4.1 1.6 5.9L.1 24l6.3-1.7c1.7.9 3.7 1.4 5.6 1.4 6.5 0 11.8-5.3 11.8-11.8 0-3.2-1.2-6.1-3.4-8.3z"/></symbol>
+  </svg>
+
+  <script type="module" src="assets/booking.js"></script>
+</body>
+</html>

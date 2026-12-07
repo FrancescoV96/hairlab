@@ -1,0 +1,262 @@
+import {
+  sb, configured, esc, euro, priceLabel, durLabel, WEEKDAYS, todayStr, addDays, weekday, fmtDate, fmtTime, relDay,
+  timeToMin, minToTime, zoned, computeSlots, waLink, normalizePhone, prettyPhone, icsFile, googleCalLink, toast, errMsg, modal,
+} from './common.js';
+
+const $ = (s) => document.querySelector(s);
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+const D = { settings: null, services: [], staff: [], hours: [], closures: [], busy: [] };
+const st = { step: 0, service: null, staff: null, day: null, slot: null };
+
+// ---------- dati ----------
+const DEMO = {
+  settings: { shop_name: 'Hairlab', whatsapp: '', address: 'Via Esempio 1, Bitonto (BA)', phone_display: '', instagram: '', slot_minutes: 15, weekly_limit: 1, booking_days: 30, min_notice_minutes: 60 },
+  services: [
+    { id: 1, name: 'Taglio uomo', description: 'Taglio con forbici e/o macchinetta, shampoo e styling', price: 15, duration_min: 30, online: true, active: true },
+    { id: 2, name: 'Barba', description: 'Regolazione e rifinitura con panno caldo', price: 10, duration_min: 20, online: true, active: true },
+    { id: 3, name: 'Taglio + Barba', description: 'Il pacchetto completo', price: 22, duration_min: 45, online: true, active: true },
+  ],
+  staff: [{ id: 1, name: 'Barbiere 1', active: true }],
+  hours: [2, 3, 4, 5, 6].flatMap((d) => [{ weekday: d, start_time: '09:00', end_time: '13:00' }, { weekday: d, start_time: '15:30', end_time: '20:00' }]),
+  closures: [],
+};
+
+async function loadAll() {
+  if (!configured) { Object.assign(D, structuredClone(DEMO)); return; }
+  const [s, sv, sf, h, c] = await Promise.all([
+    sb.from('settings').select('*').eq('id', 1).single(),
+    sb.from('services').select('*').eq('active', true).order('sort').order('id'),
+    sb.from('staff').select('*').eq('active', true).order('sort').order('id'),
+    sb.from('opening_hours').select('*').order('weekday').order('start_time'),
+    sb.from('closures').select('*').gte('end_date', todayStr()).order('start_date'),
+  ]);
+  for (const r of [s, sv, sf, h, c]) if (r.error) throw r.error;
+  D.settings = s.data; D.services = sv.data; D.staff = sf.data; D.hours = h.data; D.closures = c.data;
+}
+async function loadBusy() {
+  if (!configured) { D.busy = []; return; }
+  const { data, error } = await sb.rpc('get_busy', { p_from: todayStr(), p_to: addDays(todayStr(), D.settings.booking_days) });
+  if (error) throw error;
+  D.busy = data;
+}
+
+// ---------- parte statica ----------
+function waShop(text = `Ciao ${D.settings.shop_name}! Vorrei prenotare un appuntamento.`) { return waLink(D.settings.whatsapp, text); }
+
+function renderStatic() {
+  const s = D.settings;
+  document.title = `${s.shop_name} – Barber shop · Prenota online`;
+  $('#shopName').textContent = s.shop_name.toUpperCase();
+  $('#footName').textContent = s.shop_name;
+  $('#heroWa').href = $('#waFloat').href = waShop();
+  if (!s.whatsapp) { $('#heroWa').classList.add('hidden'); $('#waFloat').classList.add('hidden'); }
+
+  $('#priceList').innerHTML = D.services.length ? D.services.map((x) => `
+    <li class="price-item" data-id="${x.id}" role="button" tabindex="0" style="cursor:${x.online ? 'pointer' : 'default'}">
+      <div class="grow"><div class="name">${esc(x.name)}</div>
+        <div class="desc">${esc(x.description)}${x.description ? ' · ' : ''}${durLabel(x.duration_min)}${x.online ? '' : ' · solo su appuntamento telefonico'}</div></div>
+      <div class="price">${priceLabel(x)}</div>
+    </li>`).join('') : '<li class="muted">Listino in aggiornamento.</li>';
+  document.querySelectorAll('.price-item').forEach((li) => {
+    const sv = D.services.find((x) => x.id == li.dataset.id);
+    if (!sv.online) return;
+    const go = () => { Object.assign(st, { service: sv, staff: null, day: null, slot: null, step: D.staff.length > 1 ? 1 : 2 }); renderWizard(); $('#prenota').scrollIntoView({ behavior: 'smooth' }); };
+    li.onclick = go; li.onkeydown = (e) => e.key === 'Enter' && go();
+  });
+
+  const t = weekday(todayStr());
+  $('#hoursTable').innerHTML = [1, 2, 3, 4, 5, 6, 0].map((d) => {
+    const r = D.hours.filter((h) => h.weekday === d).map((h) => `${h.start_time.slice(0, 5)}–${h.end_time.slice(0, 5)}`);
+    return `<tr class="${d === t ? 'today' : ''}"><td>${WEEKDAYS[d]}</td><td>${r.length ? r.join('<br>') : 'Chiuso'}</td></tr>`;
+  }).join('');
+  const shopClosures = D.closures.filter((c) => !c.staff_id);
+  $('#closureNote').innerHTML = shopClosures.map((c) => `🏖️ Chiuso ${c.start_date === c.end_date ? 'il ' + fmtDate(c.start_date, { day: 'numeric', month: 'long' }) : 'dal ' + fmtDate(c.start_date, { day: 'numeric', month: 'long' }) + ' al ' + fmtDate(c.end_date, { day: 'numeric', month: 'long' })}${c.reason ? ' (' + esc(c.reason) + ')' : ''}`).join('<br>');
+
+  $('#address').textContent = s.address || '—';
+  if (s.address) { $('#mapsBtn').href = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(s.shop_name + ' ' + s.address); $('#mapsBtn').classList.remove('hidden'); }
+  if (s.phone_display) { $('#callBtn').href = 'tel:' + s.phone_display.replace(/\s/g, ''); $('#callBtn').textContent = '📞 ' + s.phone_display; $('#callBtn').classList.remove('hidden'); }
+  if (s.instagram) { $('#igBtn').href = 'https://instagram.com/' + s.instagram.replace(/^@/, ''); $('#igBtn').classList.remove('hidden'); }
+
+  $('#privacyLink').onclick = (e) => { e.preventDefault(); showPrivacy(); };
+}
+
+function showPrivacy() {
+  const s = D.settings;
+  modal(`<h3>Informativa privacy</h3>
+    <p class="small">Titolare del trattamento: <b>${esc(s.shop_name)}</b>${s.address ? ', ' + esc(s.address) : ''}.</p>
+    <p class="small">Quando prenoti raccogliamo nome e numero di telefono solo per gestire l'appuntamento: conferme, eventuali modifiche e un promemoria inviati su WhatsApp. I dati non vengono ceduti a terzi né usati per pubblicità e sono conservati sui server del fornitore del servizio (Supabase, nell'Unione Europea) finché non ne chiedi la cancellazione.</p>
+    <p class="small">Puoi chiedere in qualsiasi momento di vedere, correggere o cancellare i tuoi dati scrivendo al negozio${s.whatsapp ? ' su WhatsApp' : ''}.</p>`);
+}
+
+// ---------- prenotazione guidata ----------
+const STEPS = ['Servizio', 'Barbiere', 'Quando', 'I tuoi dati'];
+function stepsBar() {
+  const visible = D.staff.length > 1 ? [0, 1, 2, 3] : [0, 2, 3];
+  return `<div class="steps">${visible.map((i) => `<span class="${i <= st.step ? 'on' : ''}"></span>`).join('')}</div>`;
+}
+function back() {
+  st.step = st.step === 2 && D.staff.length <= 1 ? 0 : st.step - 1;
+  renderWizard();
+}
+const backBtn = () => `<button class="btn ghost sm" id="backBtn">← Indietro</button>`;
+
+function renderWizard() {
+  const w = $('#wizard');
+  if (!D.services.some((x) => x.online)) { w.innerHTML = `<p class="muted">Al momento la prenotazione online non è attiva. Scrivici su WhatsApp!</p>`; return; }
+  if (st.step === 0) {
+    w.innerHTML = stepsBar() + `<h3>1. Scegli il servizio</h3>` + D.services.filter((x) => x.online).map((x) => `
+      <button class="choice ${st.service?.id === x.id ? 'sel' : ''}" data-id="${x.id}">
+        <span><b>${esc(x.name)}</b><br><span class="muted small">${durLabel(x.duration_min)}</span></span>
+        <span class="price" style="font-family:var(--display);font-size:1.3rem;color:var(--gold2)">${priceLabel(x)}</span>
+      </button>`).join('');
+    w.querySelectorAll('.choice').forEach((b) => (b.onclick = () => {
+      st.service = D.services.find((x) => x.id == b.dataset.id); st.slot = null;
+      st.step = D.staff.length > 1 ? 1 : 2; renderWizard();
+    }));
+  } else if (st.step === 1) {
+    w.innerHTML = stepsBar() + `<h3>2. Con chi?</h3>
+      <button class="choice ${st.staff === null ? 'sel' : ''}" data-id=""><span><b>Primo disponibile</b><br><span class="muted small">Più orari tra cui scegliere</span></span></button>` +
+      D.staff.map((x) => `<button class="choice ${st.staff?.id === x.id ? 'sel' : ''}" data-id="${x.id}"><span><b>${esc(x.name)}</b></span></button>`).join('') + backBtn();
+    w.querySelectorAll('.choice').forEach((b) => (b.onclick = () => {
+      st.staff = b.dataset.id ? D.staff.find((x) => x.id == b.dataset.id) : null; st.slot = null; st.step = 2; renderWizard();
+    }));
+    $('#backBtn').onclick = back;
+  } else if (st.step === 2) {
+    renderWhen(true);
+  } else if (st.step === 3) {
+    renderData();
+  }
+}
+
+function slotsFor(day) {
+  return computeSlots({
+    dateStr: day, duration: st.service.duration_min, staffList: st.staff ? [st.staff] : D.staff,
+    hours: D.hours, closures: D.closures, busy: D.busy, slotMin: D.settings.slot_minutes, minNoticeMin: D.settings.min_notice_minutes,
+  });
+}
+
+async function renderWhen(refresh) {
+  const w = $('#wizard');
+  if (refresh) {
+    w.innerHTML = stepsBar() + `<h3>${D.staff.length > 1 ? 3 : 2}. Scegli giorno e ora</h3><div class="loader">Cerco gli orari liberi…</div>`;
+    try { await loadBusy(); } catch (e) { toast(errMsg(e), 'err'); }
+  }
+  const t = todayStr();
+  const days = Array.from({ length: D.settings.booking_days + 1 }, (_, i) => addDays(t, i)).map((d) => ({ d, n: slotsFor(d).length }));
+  if (!st.day || !days.find((x) => x.d === st.day && x.n)) st.day = days.find((x) => x.n)?.d || null;
+
+  const dayHtml = days.map(({ d, n }) => `<button class="day ${d === st.day ? 'sel' : ''}" data-d="${d}" ${n ? '' : 'disabled'}>
+      <small>${fmtDate(d, { weekday: 'short' })}</small><b>${+d.slice(8)}</b><small>${fmtDate(d, { month: 'short' })}</small></button>`).join('');
+  let slotHtml = '';
+  if (!st.day) slotHtml = `<p class="muted">Nessun orario libero nei prossimi giorni. Scrivici su WhatsApp e troviamo una soluzione!</p>`;
+  else {
+    const slots = slotsFor(st.day);
+    const am = slots.filter((s) => s.minutes < 14 * 60), pm = slots.filter((s) => s.minutes >= 14 * 60);
+    const g = (title, arr) => (arr.length ? `<div class="slot-group">${title}</div><div class="slots">${arr.map((s) => `<button class="slot ${st.slot?.minutes === s.minutes ? 'sel' : ''}" data-m="${s.minutes}">${s.label}</button>`).join('')}</div>` : '');
+    slotHtml = `<p style="margin:16px 0 0"><b>${cap(relDay(st.day))}</b></p>` + g('Mattina', am) + g('Pomeriggio', pm);
+  }
+  w.innerHTML = stepsBar() + `<h3>${D.staff.length > 1 ? 3 : 2}. Scegli giorno e ora</h3>
+    <p class="muted small">${esc(st.service.name)} · ${durLabel(st.service.duration_min)}${st.staff ? ' · con ' + esc(st.staff.name) : ''}</p>
+    <div class="days" id="days">${dayHtml}</div>${slotHtml}
+    <div class="row between" style="margin-top:20px">${backBtn()}<button class="btn primary" id="nextBtn" ${st.slot ? '' : 'disabled'}>Avanti →</button></div>`;
+  w.querySelector('.day.sel')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  w.querySelectorAll('.day').forEach((b) => (b.onclick = () => { st.day = b.dataset.d; st.slot = null; renderWhen(false); }));
+  w.querySelectorAll('.slot').forEach((b) => (b.onclick = () => {
+    st.slot = slotsFor(st.day).find((s) => s.minutes == b.dataset.m);
+    w.querySelectorAll('.slot').forEach((x) => x.classList.toggle('sel', x === b));
+    $('#nextBtn').disabled = false;
+  }));
+  $('#backBtn').onclick = back;
+  $('#nextBtn').onclick = () => { st.step = 3; renderWizard(); };
+}
+
+function remembered() { try { return JSON.parse(localStorage.getItem('hairlab_cliente') || '{}'); } catch { return {}; } }
+
+function renderData() {
+  const w = $('#wizard');
+  const r = remembered();
+  const start = zoned(st.day, st.slot.minutes);
+  w.innerHTML = stepsBar() + `<h3>${D.staff.length > 1 ? 4 : 3}. I tuoi dati</h3>
+    <div class="summary">
+      <div><span class="muted">Servizio</span><b>${esc(st.service.name)}</b></div>
+      <div><span class="muted">Quando</span><b>${cap(fmtDate(start))} · ${st.slot.label}</b></div>
+      ${D.staff.length > 1 ? `<div><span class="muted">Con</span><b>${st.staff ? esc(st.staff.name) : 'Primo disponibile'}</b></div>` : ''}
+      <div><span class="muted">Prezzo</span><b>${priceLabel(st.service)}</b></div>
+    </div>
+    <form id="dataForm" style="margin-top:18px" novalidate>
+      <div class="field"><label for="fName">Nome e cognome</label><input id="fName" autocomplete="name" required value="${esc(r.name || '')}"></div>
+      <div class="field"><label for="fPhone">Cellulare (WhatsApp)</label><input id="fPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="333 123 4567" required value="${esc(r.phone || '')}"></div>
+      <div class="field"><label for="fNotes">Note <span class="muted small">(facoltative)</span></label><input id="fNotes" maxlength="300" placeholder="Es. sfumatura bassa"></div>
+      <div class="field"><label class="check"><input type="checkbox" id="fPrivacy"> <span class="small">Ho letto l'<a href="#" id="privLink">informativa privacy</a> e acconsento all'uso di nome e numero per gestire la prenotazione.</span></label></div>
+      <div class="row between" style="margin-top:20px">${backBtn()}<button class="btn primary" id="sendBtn" type="submit">Conferma prenotazione</button></div>
+    </form>`;
+  $('#privLink').onclick = (e) => { e.preventDefault(); showPrivacy(); };
+  $('#backBtn').onclick = (e) => { e.preventDefault(); back(); };
+  $('#dataForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const name = $('#fName').value.trim(), phone = normalizePhone($('#fPhone').value);
+    if (name.length < 2) return toast('Scrivi nome e cognome', 'err');
+    if (phone.length < 10 || phone.length > 15) return toast('Controlla il numero di cellulare', 'err');
+    if (!$('#fPrivacy').checked) return toast('Spunta la casella della privacy per continuare', 'err');
+    const btn = $('#sendBtn'); btn.disabled = true; btn.textContent = 'Invio in corso…';
+    try {
+      let res;
+      if (!configured) {
+        res = { id: 0, status: 'confirmed', staff_name: D.staff[0].name, service_name: st.service.name, price: st.service.price, start_at: start.toISOString(), end_at: new Date(+start + st.service.duration_min * 60000).toISOString() };
+      } else {
+        const { data, error } = await sb.rpc('book_appointment', {
+          p_name: name, p_phone: phone, p_service_id: st.service.id, p_staff_id: st.staff?.id ?? null,
+          p_start: start.toISOString(), p_privacy: true, p_notes: $('#fNotes').value.trim(),
+        });
+        if (error) throw error;
+        res = data;
+      }
+      try { localStorage.setItem('hairlab_cliente', JSON.stringify({ name, phone: $('#fPhone').value.trim() })); } catch {}
+      renderResult(res, name);
+    } catch (err) {
+      const m = errMsg(err);
+      toast(m, 'err');
+      btn.disabled = false; btn.textContent = 'Conferma prenotazione';
+      if (/occupato|più prenotabile|chiuso/i.test(m)) { st.slot = null; st.step = 2; renderWizard(); }
+    }
+  };
+}
+
+function renderResult(res, name) {
+  const s = D.settings;
+  const ok = res.status === 'confirmed';
+  const when = `${fmtDate(res.start_at)} alle ${fmtTime(res.start_at)}`;
+  const msg = ok
+    ? `Ciao ${s.shop_name}! Ho appena prenotato online: ${res.service_name}, ${when}. Nome: ${name}.${res.id ? ' (Prenotazione n. ' + res.id + ')' : ''}`
+    : `Ciao ${s.shop_name}! Ho inviato una richiesta di prenotazione: ${res.service_name}, ${when}. Nome: ${name}.${res.id ? ' (Richiesta n. ' + res.id + ')' : ''} Attendo conferma, grazie!`;
+  const ev = { title: `${res.service_name} – ${s.shop_name}`, start: res.start_at, end: res.end_at, location: s.address, description: `Prenotazione ${s.shop_name}${D.staff.length > 1 ? ' con ' + res.staff_name : ''}` };
+  $('#wizard').innerHTML = `<div class="result">
+      <div class="big">${ok ? '✅' : '⏳'}</div>
+      <h3 style="margin-top:12px">${ok ? 'Prenotazione confermata!' : 'Richiesta inviata'}</h3>
+      <p><b>${esc(res.service_name)}</b><br>${cap(when)}${D.staff.length > 1 ? '<br>con ' + esc(res.staff_name) : ''}</p>
+      ${ok ? '' : `<p class="muted small">Hai già un appuntamento in questa settimana, quindi il barbiere deve approvare questa richiesta. Ti risponderà su WhatsApp.</p>`}
+    </div>
+    <div class="stack">
+      ${s.whatsapp ? `<a class="btn wa block" href="${waShop(msg)}" target="_blank" rel="noopener"><svg class="icon" viewBox="0 0 24 24" fill="currentColor"><use href="#wa-icon"/></svg> ${ok ? 'Invia la conferma su WhatsApp' : 'Avvisa il negozio su WhatsApp'}</a>
+      <p class="small muted center" style="margin-top:6px">Così il negozio ha il tuo contatto e può avvisarti in caso di cambiamenti.</p>` : ''}
+      ${ok ? `<a class="btn block" href="${icsFile(ev)}" download="appuntamento-${s.shop_name.toLowerCase()}.ics">📅 Aggiungi al calendario (con promemoria)</a>
+      <a class="btn ghost block" href="${googleCalLink(ev)}" target="_blank" rel="noopener">Google Calendar</a>` : ''}
+      <button class="btn ghost block" id="againBtn">Nuova prenotazione</button>
+      ${configured ? '' : '<p class="small muted center">Modalità anteprima: la prenotazione non è stata salvata.</p>'}
+    </div>`;
+  $('#againBtn').onclick = () => { Object.assign(st, { step: 0, service: null, staff: null, day: null, slot: null }); renderWizard(); };
+  $('#prenota').scrollIntoView({ behavior: 'smooth' });
+}
+
+// ---------- avvio ----------
+(async () => {
+  try {
+    await loadAll();
+    renderStatic();
+    renderWizard();
+    if (!configured) toast('Anteprima con dati di esempio');
+  } catch (e) {
+    $('#wizard').innerHTML = `<p class="muted">Impossibile caricare le prenotazioni (${esc(errMsg(e))}). Riprova tra poco o scrivici su WhatsApp.</p>`;
+    $('#priceList').innerHTML = '';
+  }
+})();
