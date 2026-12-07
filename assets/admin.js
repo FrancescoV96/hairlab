@@ -105,9 +105,17 @@ async function refreshBadges() {
     const rem = await sb.from('appointments').select('id', { count: 'exact', head: true }).eq('status', 'confirmed').eq('reminder_sent', false)
       .gte('start_at', zoned(t, 0).toISOString()).lt('start_at', zoned(addDays(t, 1), 0).toISOString());
     const dis = await sb.from('appointments').select('id', { count: 'exact', head: true }).eq('cancelled_by', 'client').eq('cancel_seen', false);
-    for (const [el, n] of [[$('#reqDot'), (req.count || 0) + (dis.count || 0)], [$('#remDot'), rem.count]]) { el.textContent = n; el.classList.toggle('hidden', !n); }
+    const wl = await sb.from('waitlist').select('id', { count: 'exact', head: true }).gte('day', todayStr()).in('status', ['waiting', 'notified']);
+    Object.assign(BADGES, { req: req.count || 0, rem: rem.count || 0, dis: dis.count || 0, wl: wl.error ? 0 : wl.count || 0 });
+    for (const [el, n] of [[$('#reqDot'), BADGES.req + BADGES.dis], [$('#remDot'), BADGES.rem]]) { el.textContent = n; el.classList.toggle('hidden', !n); }
+    // numerino sull'icona dell'app e nel titolo della scheda
+    const evening = new Date().getHours() >= 17;
+    const total = BADGES.req + BADGES.dis + (evening ? BADGES.rem : 0);
+    document.title = (total ? `(${total}) ` : '') + 'Hairlab · Gestionale';
+    try { if (total) navigator.setAppBadge?.(total); else navigator.clearAppBadge?.(); } catch {}
   } catch {}
 }
+const BADGES = { req: 0, rem: 0, dis: 0, wl: 0 };
 
 // =====================================================================
 //  NAVIGAZIONE
@@ -178,6 +186,9 @@ function apptCard(a, { showDate = false } = {}) {
       <div class="muted small">${esc(a.service_name)} · ${durLabel(dur)}${a.price != null ? ' · ' + euro(a.price) : ''}${multiStaff() && a.staff_id ? `<span class="staff-tag">${esc(staffName(a.staff_id))}</span>` : ''}${a.source === 'online' ? ' · 🌐 online' : ''}</div>
       ${a.notes ? `<div class="small" style="margin-top:4px">📝 ${esc(a.notes)}</div>` : ''}
       ${c.notes ? `<div class="small muted" style="margin-top:2px">👤 ${esc(c.notes)}</div>` : ''}
+      ${a.status === 'pending' && a.pending_reason === 'no_show' ? `<div class="small" style="margin-top:4px;color:#ffd36b">🚫 Cliente con assenze: da approvare</div>` : ''}
+      ${a.status === 'pending' && a.pending_reason === 'weekly' ? `<div class="small" style="margin-top:4px;color:#ffd36b">2ª prenotazione nella stessa settimana</div>` : ''}
+      ${a.no_show ? `<div class="small" style="margin-top:4px;color:#ff8a7d"><b>🚫 Non presentato</b></div>` : ''}
       <div class="actions">
         ${a.status === 'pending' ? `<button class="btn sm primary" data-act="accept">✓ Accetta</button><button class="btn sm danger" data-act="reject">✕ Rifiuta</button>` : ''}
         ${a.status === 'confirmed' && !a.confirm_sent && a.source === 'online' ? `<button class="btn sm primary" data-act="ok">✓ Ok</button><button class="btn sm wa" data-act="ask">${waIcon} Scrivi</button>` : ''}
@@ -185,7 +196,8 @@ function apptCard(a, { showDate = false } = {}) {
         ${a.status !== 'cancelled' ? `<a class="iconbtn wa" href="${waLink(c.phone, '')}" target="_blank" rel="noopener" aria-label="Chat WhatsApp"><svg class="icon" viewBox="0 0 24 24"><use href="#wa-icon"/></svg></a>
         <a class="iconbtn" href="tel:+${esc(c.phone)}" aria-label="Chiama">📞</a>
         <button class="iconbtn" data-act="edit" aria-label="Modifica">✏️</button>` : `<button class="btn sm ghost" data-act="restore">Ripristina</button>`}
-        ${a.status === 'confirmed' ? `<button class="iconbtn" data-act="cancel" aria-label="Annulla">🗑️</button>` : ''}
+        ${a.status === 'confirmed' && new Date(a.start_at) > new Date() ? `<button class="iconbtn" data-act="cancel" aria-label="Annulla">🗑️</button>` : ''}
+        ${a.status === 'confirmed' && new Date(a.start_at) <= new Date() && 'no_show' in a ? `<button class="btn sm ${a.no_show ? 'ghost' : 'danger'}" data-act="noshow">${a.no_show ? 'Annulla "non presentato"' : '🚫 Non presentato'}</button>` : ''}
       </div>
     </div></div>`;
 }
@@ -200,6 +212,14 @@ function bindCards(list, rerender) {
       if (act === 'restore') setStatus(a, 'confirmed', rerender);
       if (act === 'confirm') sendWa(a, 'confirm', rerender);
       if (act === 'ask') sendWa(a, 'ask', rerender);
+      if (act === 'noshow') {
+        if (!a.no_show && !confirm(`Segnare ${a.clients?.name} come non presentato?`)) return;
+        sb.from('appointments').update({ no_show: !a.no_show }).eq('id', a.id).then(({ error }) => {
+          if (error) return toast(errMsg(error), 'err');
+          toast(a.no_show ? 'Segnalazione tolta' : `Segnato come non presentato. Dopo ${D.settings.no_show_limit ?? 2} assenze le sue prenotazioni online andranno approvate.`, 'ok');
+          rerender();
+        });
+      }
       if (act === 'ok') sb.from('appointments').update({ confirm_sent: true }).eq('id', a.id).then(({ error }) => { if (error) return toast(errMsg(error), 'err'); toast('Verificato ✓', 'ok'); refreshBadges(); rerender(); });
       if (act === 'edit') go('nuovo', { appt: a });
     }));
@@ -211,7 +231,7 @@ function bindCards(list, rerender) {
 // =====================================================================
 async function renderAgenda() {
   const day = agendaDay;
-  view.innerHTML = `<div class="datebar">
+  view.innerHTML = `<div id="summary"></div><div class="datebar">
       <button class="iconbtn" id="prev" aria-label="Giorno precedente">‹</button>
       <label class="title" style="margin:0;cursor:pointer">${relDay(day)}${relDay(day).length < 8 ? `<br><span class="small muted">${fmtDate(day, { day: 'numeric', month: 'long' })}</span>` : ''}
         <input type="date" id="pick" value="${day}" style="position:absolute;opacity:0;width:1px;height:1px"></label>
@@ -226,13 +246,17 @@ async function renderAgenda() {
 
   let list;
   try { list = await apptsBetween(day, day); } catch (e) { $('#agendaBody').innerHTML = `<p class="empty">${esc(errMsg(e))}</p>`; return; }
+  let wlDay = [];
+  try { wlDay = must(await sb.from('waitlist').select('id').eq('day', day).in('status', ['waiting', 'notified'])); } catch {}
   if (agendaDay !== day || current !== 'agenda') return;
+  if (day === todayStr()) renderSummary(list);
   const shown = list.filter((a) => !staffFilter || a.staff_id === staffFilter);
   const active = shown.filter((a) => a.status !== 'cancelled');
   const closed = D.closures.filter((c) => c.start_date <= day && c.end_date >= day);
   const open = D.hours.some((h) => h.weekday === weekday(day));
 
   $('#agendaBody').innerHTML = `
+    ${wlDay.length ? `<button class="card small block" id="wlBanner" style="width:100%;text-align:left;margin-bottom:10px;border-color:#4b3f22;color:var(--text);font:inherit;cursor:pointer">🕒 <b>${wlDay.length}</b> ${wlDay.length === 1 ? 'cliente è' : 'clienti sono'} in lista d'attesa per questo giorno ›</button>` : ''}
     ${closed.map((c) => `<div class="card small" style="margin-bottom:10px;border-color:#4b3f22">🏖️ ${c.staff_id ? esc(staffName(c.staff_id)) + ' assente' : 'Negozio chiuso'}${c.reason ? ' – ' + esc(c.reason) : ''}</div>`).join('')}
     <div class="kpi">
       <div><b>${active.filter((a) => a.status === 'confirmed').length}</b><span>appuntamenti</span></div>
@@ -244,13 +268,38 @@ async function renderAgenda() {
     <button class="btn primary block" id="addHere" style="margin-top:16px">＋ Nuovo appuntamento ${relDay(day) === 'Oggi' ? 'oggi' : 'in questo giorno'}</button>`;
   $$('.chip[data-s]').forEach((c) => (c.onclick = () => { staffFilter = c.dataset.s ? +c.dataset.s : null; renderAgenda(); }));
   $('#addHere').onclick = () => go('nuovo', { date: day });
+  $('#wlBanner')?.addEventListener('click', () => go('richieste', { focus: 'waitlist' }));
   bindCards(list, renderAgenda);
+}
+
+// ---------- riepilogo del giorno (in cima all'agenda di oggi) ----------
+async function renderSummary(todayList) {
+  await refreshBadges();
+  const box = $('#summary');
+  if (!box || current !== 'agenda') return;
+  const now = new Date();
+  const h = now.getHours();
+  const hello = h < 13 ? 'Buongiorno' : h < 18 ? 'Buon pomeriggio' : 'Buonasera';
+  const todo = todayList.filter((a) => a.status === 'confirmed');
+  const next = todo.find((a) => new Date(a.end_at) > now);
+  const left = todo.filter((a) => new Date(a.start_at) > now).length;
+  const lines = [];
+  if (BADGES.dis) lines.push(['richieste', `❌ <b>${BADGES.dis}</b> ${BADGES.dis === 1 ? 'disdetta' : 'disdette'} da vedere`, true]);
+  if (BADGES.req) lines.push(['richieste', `⚠️ <b>${BADGES.req}</b> ${BADGES.req === 1 ? 'prenotazione' : 'prenotazioni'} da controllare`, true]);
+  if (BADGES.rem) lines.push(['promemoria', `🔔 <b>${BADGES.rem}</b> promemoria per domani da inviare${h >= 17 ? ' <span class="badge wait">è ora</span>' : ''}`, h >= 17]);
+  if (BADGES.wl) lines.push(['richieste', `🕒 <b>${BADGES.wl}</b> in lista d'attesa`, false]);
+  box.innerHTML = `<div class="card" style="margin-bottom:14px;border-color:#4b3f22;background:#1f1b12">
+    <div style="font-family:var(--display);font-size:1.25rem;color:var(--gold2)">${hello}, ${esc(staffName(D.staff.find((s) => s.active)?.id) || 'capo')}! 💈</div>
+    <p class="small" style="margin:6px 0 ${lines.length ? '8px' : '0'}">${todo.length ? `Oggi <b>${todo.length}</b> appuntamenti${left && left !== todo.length ? `, ne mancano <b>${left}</b>` : ''}.${next ? ` Prossimo: <b>${fmtTime(next.start_at)}</b> ${esc(next.clients?.name)}.` : ' Per oggi hai finito! 🎉'}` : 'Oggi nessun appuntamento in agenda.'}</p>
+    ${lines.map(([v, t, hot]) => `<button class="list-item" data-go="${v}" style="width:100%;background:none;border:0;border-top:1px solid var(--line);color:${hot ? 'var(--text)' : 'var(--muted)'};font:inherit;text-align:left;padding:10px 2px">${t}<span class="muted" style="margin-left:auto">›</span></button>`).join('')}
+  </div>`;
+  $$('#summary [data-go]').forEach((b) => (b.onclick = () => go(b.dataset.go)));
 }
 
 // =====================================================================
 //  CONTROLLO (monitoraggio prenotazioni)
 // =====================================================================
-async function renderRequests() {
+async function renderRequests(opts = {}) {
   view.innerHTML = `<h2>Controllo</h2><div class="loader">Caricamento…</div>`;
   const t = todayStr();
   let list;
@@ -258,7 +307,29 @@ async function renderRequests() {
   catch (e) { view.innerHTML = `<p class="empty">${esc(errMsg(e))}</p>`; return; }
   let disd = [];
   try { disd = must(await sb.from('appointments').select('*, clients(id,name,phone,notes)').eq('cancelled_by', 'client').eq('cancel_seen', false).order('start_at')); } catch {}
+  // lista d'attesa + orari liberi in quei giorni
+  let wl = [], wlBusy = [];
+  try {
+    wl = must(await sb.from('waitlist').select('*, clients(id,name,phone,notes), services(name,duration_min)').gte('day', t).in('status', ['waiting', 'notified']).order('day').order('created_at'));
+    if (wl.length) wlBusy = (await apptsBetween(t, wl.at(-1).day)).filter((a) => a.status !== 'cancelled');
+  } catch {}
   if (current !== 'richieste') return;
+  const activeStaff = D.staff.filter((x) => x.active);
+  const freeFor = (w) => computeSlots({ dateStr: w.day, duration: w.services?.duration_min || 30, staffList: activeStaff, hours: D.hours, closures: D.closures, busy: wlBusy, slotMin: D.settings.slot_minutes, minNoticeMin: 30 })
+    .filter((x) => w.part === 'any' || (w.part === 'morning' ? x.minutes < 14 * 60 : x.minutes >= 14 * 60));
+  const PART = { any: 'qualsiasi ora', morning: 'mattina', afternoon: 'pomeriggio' };
+  const wlHtml = wl.map((w) => {
+    const free = freeFor(w);
+    return `<div class="card" data-wl="${w.id}" style="${free.length ? 'border-color:var(--green)' : ''}">
+      <div class="row between"><b>${esc(w.clients?.name)}</b><span class="badge ${w.status === 'notified' ? 'ok' : 'gold'}">${w.status === 'notified' ? 'Avvisato' : 'In attesa'}</span></div>
+      <div class="small muted">${cap(shortDay(w.day))} · ${PART[w.part]}${w.services?.name ? ' · ' + esc(w.services.name) : ''}</div>
+      <div class="small" style="margin-top:4px">${free.length ? `✅ <b>${free.length}</b> ${free.length === 1 ? 'orario libero' : 'orari liberi'}: ${free.slice(0, 6).map((x) => x.label).join(', ')}${free.length > 6 ? '…' : ''}` : '<span class="muted">Per ora nessun orario libero adatto.</span>'}</div>
+      <div class="actions" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="btn sm ${free.length ? 'wa' : 'ghost'}" data-wlact="notify">${waIcon} Avvisa</button>
+        <button class="btn sm" data-wlact="book">📅 Fissa</button>
+        <button class="iconbtn" data-wlact="remove" aria-label="Togli dalla lista">✕</button>
+      </div></div>`;
+  }).join('');
   const pend = list.filter((a) => a.status === 'pending');
   const check = list.filter((a) => a.status === 'confirmed' && a.source === 'online' && !a.confirm_sent);
   const days = [...new Set(list.map((a) => local(a.start_at).date))];
@@ -280,8 +351,12 @@ async function renderRequests() {
     <div class="cards">${check.length ? check.map((a) => apptCard(a, { showDate: true })).join('') : '<p class="muted">Tutto verificato. 👍</p>'}</div>
 
     <div class="section-title">⏳ Da approvare (${pend.length})</div>
-    <p class="small muted">Clienti che hanno già un appuntamento nella stessa settimana.</p>
+    <p class="small muted">Seconde prenotazioni della settimana e clienti con assenze.</p>
     <div class="cards">${pend.length ? pend.map((a) => apptCard(a, { showDate: true })).join('') : '<p class="muted">Nessuna richiesta in attesa.</p>'}</div>
+
+    <div class="section-title" id="wlSection">🕒 Lista d'attesa (${wl.length})</div>
+    <p class="small muted">Clienti che aspettano un posto. Quando un giorno ha orari liberi la scheda diventa verde: tocca <b>Avvisa</b> per scrivergli, oppure <b>Fissa</b> per segnare tu l'appuntamento.</p>
+    <div class="cards">${wl.length ? wlHtml : '<p class="muted">Nessuno in lista d\'attesa.</p>'}</div>
 
     <div class="section-title">📋 Tutti i prossimi appuntamenti</div>
     <p class="small muted">✅ a posto · ⚠️ da verificare · ⏳ da approvare · 🌐 prenotato online. Tocca una riga per aprirla in agenda.</p>
@@ -294,6 +369,31 @@ async function renderRequests() {
       </div>`).join('')}`).join('') : '<div class="empty"><div class="big">📭</div><p>Nessun appuntamento nei prossimi 14 giorni.</p></div>'}`;
   bindCards(list, renderRequests);
   $$('[data-seen]').forEach((b) => (b.onclick = async () => { await sb.from('appointments').update({ cancel_seen: true }).eq('id', b.dataset.seen); refreshBadges(); renderRequests(); }));
+  $$('[data-wl]').forEach((el) => {
+    const w = wl.find((x) => x.id == el.dataset.wl);
+    $$('[data-wlact]', el).forEach((b) => (b.onclick = async () => {
+      const act = b.dataset.wlact;
+      if (act === 'remove') {
+        if (!confirm(`Togliere ${w.clients?.name} dalla lista d'attesa?`)) return;
+        await sb.from('waitlist').update({ status: 'removed' }).eq('id', w.id); refreshBadges(); renderRequests();
+      }
+      if (act === 'book') go('nuovo', { client: w.clients, date: w.day, waitlistId: w.id });
+      if (act === 'notify') {
+        const text = fillTemplate(D.settings.msg_waitlist || 'Ciao {nome}! Si è liberato un posto da {negozio} per {data}: {link_prenota}',
+          { nome: (w.clients?.name || '').split(' ')[0], negozio: D.settings.shop_name, data: fmtDate(w.day), link_prenota: publicUrl() });
+        const m = modal(`<h3>Avvisa dalla lista d'attesa</h3><p class="muted small">A: <b>${esc(w.clients?.name)}</b> · ${esc(prettyPhone(w.clients?.phone))}</p>
+          <textarea id="waText" rows="5">${esc(text)}</textarea>
+          <a class="btn wa block" id="waGo" target="_blank" rel="noopener" style="margin-top:14px">${waIcon} Apri WhatsApp e invia</a>`);
+        const upd = () => ($('#waGo', m).href = waLink(w.clients?.phone, $('#waText', m).value));
+        upd(); $('#waText', m).oninput = upd;
+        $('#waGo', m).addEventListener('click', async () => {
+          await sb.from('waitlist').update({ status: 'notified', notified_at: new Date().toISOString() }).eq('id', w.id);
+          setTimeout(() => { m.close(); renderRequests(); }, 500);
+        });
+      }
+    }));
+  });
+  if (opts.focus === 'waitlist') setTimeout(() => $('#wlSection')?.scrollIntoView({ behavior: 'smooth' }), 50);
   $$('.list-item[data-day]').forEach((el) => (el.onclick = (e) => { if (e.target.closest('a')) return; agendaDay = el.dataset.day; go('agenda'); }));
 }
 
@@ -419,6 +519,7 @@ async function renderForm(opts = {}) {
         saved = must(await sb.from('appointments').insert({ ...row, status: 'confirmed', source: 'barber' }).select('*, clients(id,name,phone,notes)').single());
       }
       agendaDay = f.date;
+      if (opts.waitlistId) await sb.from('waitlist').update({ status: 'done' }).eq('id', opts.waitlistId);
       refreshBadges();
       if (!saved.confirm_sent) {
         const m = modal(`<div class="result"><div class="big">✅</div><h3 style="margin-top:10px">Appuntamento salvato</h3>
@@ -541,10 +642,21 @@ async function clientModal(c) {
     toast('Cliente eliminato', 'ok'); m.close(); renderClients();
   };
   const hist = must(await sb.from('appointments').select('*').eq('client_id', c.id).order('start_at', { ascending: false }).limit(30));
-  const spent = hist.filter((h) => h.status === 'confirmed' && new Date(h.start_at) < new Date()).reduce((t, h) => t + Number(h.price || 0), 0);
-  $('#cHist', m).innerHTML = hist.length ? `<p class="muted">Totale speso: <b>${euro(spent)}</b></p>` + hist.map((h) => `<div class="row between" style="padding:6px 0;border-bottom:1px solid var(--line)">
+  const spent = hist.filter((h) => h.status === 'confirmed' && !h.no_show && new Date(h.start_at) < new Date()).reduce((t, h) => t + Number(h.price || 0), 0);
+  let reset = null;
+  try { reset = (await sb.from('clients').select('no_show_reset_at').eq('id', c.id).single()).data?.no_show_reset_at; } catch {}
+  const noShows = hist.filter((h) => h.no_show && (!reset || new Date(h.start_at) > new Date(reset))).length;
+  const limit = D.settings.no_show_limit ?? 2;
+  $('#cHist', m).innerHTML = (noShows ? `<div class="card small" style="border-color:#7a1f16;margin-bottom:10px">🚫 <b>${noShows}</b> ${noShows === 1 ? 'volta non si è presentato' : 'volte non si è presentato'}${limit && noShows >= limit ? ': le sue prenotazioni online vanno approvate da te.' : '.'}
+      <button class="btn sm ghost" id="resetNs" style="margin-top:8px">Azzera le assenze</button></div>` : '')
+    + (hist.length ? `<p class="muted">Totale speso: <b>${euro(spent)}</b></p>` : '') + hist.map((h) => `<div class="row between" style="padding:6px 0;border-bottom:1px solid var(--line)">
       <span>${fmtDate(h.start_at, { day: 'numeric', month: 'short', year: '2-digit' })} · ${fmtTime(h.start_at)}<br><span class="muted">${esc(h.service_name)}</span></span>
-      <span class="badge ${STATUS[h.status][0]}">${STATUS[h.status][1]}</span></div>`).join('') : '<p class="muted">Nessun appuntamento.</p>';
+      <span class="badge ${h.no_show ? 'no' : STATUS[h.status][0]}">${h.no_show ? 'Non venuto' : STATUS[h.status][1]}</span></div>`).join('') + (hist.length ? '' : '<p class="muted">Nessun appuntamento.</p>');
+  $('#resetNs', m)?.addEventListener('click', async () => {
+    const { error } = await sb.from('clients').update({ no_show_reset_at: new Date().toISOString() }).eq('id', c.id);
+    if (error) return toast(errMsg(error), 'err');
+    toast('Assenze azzerate', 'ok'); m.close(); clientModal(c);
+  });
 }
 
 // =====================================================================
@@ -570,7 +682,7 @@ async function renderStats() {
   } catch (e) { $('#stBody').innerHTML = esc(errMsg(e)); return; }
   if (statsMonth !== ym || current !== 'statistiche') return;
   const ok = (l) => l.filter((a) => a.status === 'confirmed');
-  const inc = (l) => ok(l).reduce((t, a) => t + Number(a.price || 0), 0);
+  const inc = (l) => ok(l).filter((a) => !a.no_show).reduce((t, a) => t + Number(a.price || 0), 0);
   const c = ok(cur), p = ok(prev);
   const delta = (x, y) => (y ? `<small style="color:${x >= y ? '#7be39b' : '#ff8a7d'}">${x >= y ? '▲' : '▼'} ${Math.abs(Math.round((x - y) / y * 100))}%</small>` : '<small>&nbsp;</small>');
   const group = (keyFn) => { const m = new Map(); for (const a of c) { const k = keyFn(a); const g = m.get(k) || { n: 0, e: 0 }; g.n++; g.e += Number(a.price || 0); m.set(k, g); } return m; };
@@ -582,6 +694,7 @@ async function renderStats() {
   const byHour = [...group((a) => { const h = Math.floor(local(a.start_at).minutes / 60); return `${String(h).padStart(2, '0')}:00`; })].sort();
   const online = c.filter((a) => a.source === 'online').length;
   const dis = cur.filter((a) => a.status === 'cancelled').length;
+  const ns = cur.filter((a) => a.no_show).length;
   const uniq = new Set(c.map((a) => a.client_id)).size;
   $('#stBody').innerHTML = !c.length && !dis ? '<div class="empty"><div class="big">📊</div><p>Nessun appuntamento in questo mese.</p></div>' : `
     <div class="kpi"><div><b>${euro(inc(cur))}</b><span>incasso</span>${delta(inc(cur), inc(prev))}</div>
@@ -589,7 +702,7 @@ async function renderStats() {
       <div><b>${euro(c.length ? inc(cur) / c.length : 0)}</b><span>scontrino medio</span><small>&nbsp;</small></div></div>
     <div class="kpi"><div><b>${uniq}</b><span>clienti diversi</span></div><div><b>${newClients}</b><span>clienti nuovi</span></div>
       <div><b>${c.length ? Math.round(online / c.length * 100) : 0}%</b><span>prenotati online</span></div></div>
-    <p class="small muted">Disdetti o annullati nel mese: <b>${dis}</b>. L'incasso è una stima dai prezzi del listino degli appuntamenti confermati${ym === todayStr().slice(0, 7) ? ', compresi quelli ancora da fare' : ''}.</p>
+    <p class="small muted">Disdetti o annullati nel mese: <b>${dis}</b> · Non presentati: <b>${ns}</b>. L'incasso è una stima dai prezzi del listino degli appuntamenti confermati${ym === todayStr().slice(0, 7) ? ', compresi quelli ancora da fare' : ''}.</p>
     <div class="section-title">Servizi più richiesti</div><div class="card">${bars(bySvc, (g) => `${g.n} · ${euro(g.e)}`)}</div>
     <div class="section-title">Giorni più pieni</div><div class="card">${bars(byDay, (g) => `${g.n} ${g.n === 1 ? "appuntamento" : "appuntamenti"}`)}</div>
     <div class="section-title">Orari più richiesti</div><div class="card">${bars(byHour, (g) => `${g.n}`)}</div>`;
@@ -718,6 +831,7 @@ function shopModal() {
     <div class="grid2">
       <div><label>Intervallo orari (min)</label><select id="slot_minutes">${[10, 15, 20, 30].map((v) => `<option ${v === s.slot_minutes ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
       <div><label>Appuntamenti a settimana senza approvazione</label><input id="weekly_limit" type="number" min="0" max="7" value="${s.weekly_limit}"></div>
+      ${'no_show_limit' in s ? `<div><label>Assenze prima di dover approvare (0 = mai)</label><input id="no_show_limit" type="number" min="0" max="10" value="${s.no_show_limit}"></div>` : ''}
       ${'recall_weeks' in s ? `<div><label>"Da richiamare" dopo (settimane)</label><input id="recall_weeks" type="number" min="2" max="26" value="${s.recall_weeks}"></div>` : ''}
       <div><label>Prenotabile fino a (giorni)</label><input id="booking_days" type="number" min="1" max="180" value="${s.booking_days}"></div>
       <div><label>Preavviso minimo (min)</label><input id="min_notice_minutes" type="number" min="0" max="2880" step="15" value="${s.min_notice_minutes}"></div>
@@ -730,13 +844,14 @@ function shopModal() {
       shop_name: v('shop_name') || 'Hairlab', whatsapp: normalizePhone(v('whatsapp')), phone_display: v('phone_display'), address: v('address'), instagram: v('instagram'),
       slot_minutes: +v('slot_minutes'), weekly_limit: +v('weekly_limit'), booking_days: +v('booking_days'), min_notice_minutes: +v('min_notice_minutes'),
       ...('recall_weeks' in s ? { recall_weeks: +v('recall_weeks') || 5 } : {}),
+      ...('no_show_limit' in s ? { no_show_limit: Math.max(0, +v('no_show_limit') || 0) } : {}),
     }).eq('id', 1), m);
   };
 }
 
 function msgModal() {
   const s = D.settings;
-  const fields = [['msg_confirm', 'Conferma'], ['msg_pending', 'Richiesta ricevuta (da approvare)'], ['msg_reminder', 'Promemoria del giorno prima'], ['msg_cancel', 'Annullamento'], ...('msg_recall' in s ? [['msg_recall', 'Invito clienti da richiamare']] : [])];
+  const fields = [['msg_confirm', 'Conferma'], ['msg_pending', 'Richiesta ricevuta (da approvare)'], ['msg_reminder', 'Promemoria del giorno prima'], ['msg_cancel', 'Annullamento'], ...('msg_recall' in s ? [['msg_recall', 'Invito clienti da richiamare']] : []), ...('msg_waitlist' in s ? [['msg_waitlist', 'Posto libero (lista d\'attesa)']] : [])];
   const m = modal(`<h3>Messaggi WhatsApp</h3>
     <p class="small muted">Parole che vengono sostituite in automatico: <b>{nome} {servizio} {data} {ora} {barbiere} {negozio} {indirizzo} {prezzo} {link_disdetta} {link_prenota}</b></p>
     <form class="stack" id="f">${fields.map(([k, l]) => `<div><label>${l}</label><textarea id="${k}" rows="4">${esc(s[k])}</textarea></div>`).join('')}

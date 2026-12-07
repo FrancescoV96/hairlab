@@ -4,6 +4,7 @@ import {
 } from './common.js';
 
 const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
 const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 const D = { settings: null, services: [], staff: [], hours: [], closures: [], busy: [] };
 const st = { step: 0, service: null, staff: null, day: null, slot: null };
@@ -160,7 +161,7 @@ async function renderWhen(refresh) {
   const dayHtml = days.map(({ d, n }) => `<button class="day ${d === st.day ? 'sel' : ''}" data-d="${d}" ${n ? '' : 'disabled'}>
       <small>${fmtDate(d, { weekday: 'short' })}</small><b>${+d.slice(8)}</b><small>${fmtDate(d, { month: 'short' })}</small></button>`).join('');
   let slotHtml = '';
-  if (!st.day) slotHtml = `<p class="muted">Nessun orario libero nei prossimi giorni. Scrivici su WhatsApp e troviamo una soluzione!</p>`;
+  if (!st.day) slotHtml = `<p class="muted">Nessun orario libero nei prossimi giorni.</p>`;
   else {
     const slots = slotsFor(st.day);
     const am = slots.filter((s) => s.minutes < 14 * 60), pm = slots.filter((s) => s.minutes >= 14 * 60);
@@ -170,7 +171,8 @@ async function renderWhen(refresh) {
   w.innerHTML = stepsBar() + `<h3>${D.staff.length > 1 ? 3 : 2}. Scegli giorno e ora</h3>
     <p class="muted small">${esc(st.service.name)} · ${durLabel(st.service.duration_min)}${st.staff ? ' · con ' + esc(st.staff.name) : ''}</p>
     <div class="days" id="days">${dayHtml}</div>${slotHtml}
-    <div class="row between" style="margin-top:20px">${backBtn()}<button class="btn primary" id="nextBtn" ${st.slot ? '' : 'disabled'}>Avanti →</button></div>`;
+    <div class="row between" style="margin-top:20px">${backBtn()}<button class="btn primary" id="nextBtn" ${st.slot ? '' : 'disabled'}>Avanti →</button></div>
+    ${configured ? `<button class="choice" id="waitBtn" style="margin-top:22px"><span><b>🕒 Nessun orario ti va bene?</b><br><span class="small muted">Mettiti in lista d'attesa: se si libera un posto ti avvisiamo su WhatsApp.</span></span><span class="muted">›</span></button>` : ''}`;
   w.querySelector('.day.sel')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   w.querySelectorAll('.day').forEach((b) => (b.onclick = () => { st.day = b.dataset.d; st.slot = null; renderWhen(false); }));
   w.querySelectorAll('.slot').forEach((b) => (b.onclick = () => {
@@ -180,6 +182,7 @@ async function renderWhen(refresh) {
   }));
   $('#backBtn').onclick = back;
   $('#nextBtn').onclick = () => { st.step = 3; renderWizard(); };
+  $('#waitBtn')?.addEventListener('click', renderWaitlist);
 }
 
 function readLS(k, def) { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch { return def; } }
@@ -267,7 +270,8 @@ function renderResult(res, name, opened = false) {
       <div class="big">${ok ? '✅' : '⏳'}</div>
       <h3 style="margin-top:12px">${ok ? 'Prenotazione confermata!' : 'Richiesta inviata'}</h3>
       <p><b>${esc(res.service_name)}</b><br>${cap(when)}${D.staff.length > 1 ? '<br>con ' + esc(res.staff_name) : ''}</p>
-      ${ok ? '' : `<p class="muted small">Hai già un appuntamento in questa settimana, quindi il barbiere deve approvare questa richiesta. Ti risponderà su WhatsApp.</p>`}
+      ${ok ? '' : res.reason === 'weekly' ? `<p class="muted small">Hai già un appuntamento in questa settimana, quindi il barbiere deve approvare questa richiesta. Ti risponderà su WhatsApp.</p>`
+        : `<p class="muted small">Il barbiere confermerà la tua prenotazione a breve su WhatsApp.</p>`}
     </div>
     <div class="stack">
       ${s.whatsapp ? `<div class="card center" style="border-color:var(--green)">
@@ -283,6 +287,47 @@ function renderResult(res, name, opened = false) {
     </div>`;
   $('#againBtn').onclick = () => { Object.assign(st, { step: 0, service: null, staff: null, day: null, slot: null }); renderWizard(); };
   $('#prenota').scrollIntoView({ behavior: 'smooth' });
+}
+
+// ---------- lista d'attesa ----------
+function renderWaitlist() {
+  const w = $('#wizard');
+  const r = remembered();
+  const t = todayStr();
+  const days = Array.from({ length: D.settings.booking_days + 1 }, (_, i) => addDays(t, i))
+    .filter((d) => D.hours.some((h) => h.weekday === weekday(d)) && !D.closures.some((c) => !c.staff_id && c.start_date <= d && c.end_date >= d));
+  const sel = st.day && days.includes(st.day) ? st.day : days[0];
+  let part = 'any';
+  w.innerHTML = `<h3>🕒 Lista d'attesa</h3>
+    <p class="muted small">Scegli il giorno che ti interessa. Se qualcuno disdice, il barbiere ti avvisa su WhatsApp.</p>
+    <form id="wlForm" novalidate>
+      <div class="field"><label for="wDay">Giorno</label><select id="wDay">${days.map((d) => `<option value="${d}" ${d === sel ? 'selected' : ''}>${cap(fmtDate(d))}</option>`).join('')}</select></div>
+      <div class="field"><label>Quando preferisci</label><div class="chips" id="wPart">
+        <button type="button" class="chip sel" data-p="any">Qualsiasi ora</button><button type="button" class="chip" data-p="morning">Mattina</button><button type="button" class="chip" data-p="afternoon">Pomeriggio</button></div></div>
+      <div class="field"><label for="wName">Nome e cognome</label><input id="wName" autocomplete="name" value="${esc(r.name || '')}"></div>
+      <div class="field"><label for="wPhone">Cellulare (WhatsApp)</label><input id="wPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="333 123 4567" value="${esc(r.phone || '')}"></div>
+      <div class="field"><label class="check"><input type="checkbox" id="wPrivacy"> <span class="small">Ho letto l'<a href="#" id="privLink">informativa privacy</a> e acconsento all'uso di nome e numero per essere ricontattato.</span></label></div>
+      <div class="row between" style="margin-top:20px"><button type="button" class="btn ghost sm" id="wBack">← Indietro</button><button class="btn primary" id="wSend">Mettimi in lista</button></div>
+    </form>`;
+  $$('#wPart .chip').forEach((c) => (c.onclick = () => { part = c.dataset.p; $$('#wPart .chip').forEach((x) => x.classList.toggle('sel', x === c)); }));
+  $('#privLink').onclick = (e) => { e.preventDefault(); showPrivacy(); };
+  $('#wBack').onclick = () => { st.step = 2; renderWizard(); };
+  $('#wlForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const name = $('#wName').value.trim(), phone = normalizePhone($('#wPhone').value), day = $('#wDay').value;
+    if (name.length < 2) return toast('Scrivi nome e cognome', 'err');
+    if (phone.length < 10 || phone.length > 15) return toast('Controlla il numero di cellulare', 'err');
+    if (!$('#wPrivacy').checked) return toast('Spunta la casella della privacy per continuare', 'err');
+    const btn = $('#wSend'); btn.disabled = true;
+    const { error } = await sb.rpc('join_waitlist', { p_name: name, p_phone: phone, p_service_id: st.service?.id ?? null, p_day: day, p_part: part, p_privacy: true });
+    if (error) { btn.disabled = false; return toast(errMsg(error), 'err'); }
+    writeLS('hairlab_cliente', { name, phone: $('#wPhone').value.trim() });
+    const partTxt = { any: '', morning: ' (mattina)', afternoon: ' (pomeriggio)' }[part];
+    w.innerHTML = `<div class="result"><div class="big">🕒</div><h3 style="margin-top:12px">Sei in lista d'attesa</h3>
+        <p>${cap(fmtDate(day))}${partTxt}</p><p class="muted small">Se si libera un posto, il barbiere ti scrive su WhatsApp. Nel frattempo puoi sempre prenotare un altro orario libero.</p></div>
+      <button class="btn primary block" id="wHome">Torna alla prenotazione</button>`;
+    $('#wHome').onclick = () => { st.step = 2; renderWizard(); };
+  };
 }
 
 // ---------- disdetta dal link ----------
