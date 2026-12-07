@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Locandina prenotazioni – Hairlab</title>
+  <meta name="robots" content="noindex">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet">
+  <style>
+    @page { size: A4; margin: 0; }
+    .hidden { display: none !important; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { margin: 0; background: #555; font-family: 'Inter', system-ui, sans-serif; color: #1b1b1b; }
+    .bar { position: sticky; top: 0; z-index: 2; display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; padding: 12px; background: #121212; }
+    .bar button { min-height: 48px; padding: 10px 18px; border-radius: 999px; border: 2px solid #c9a24a; background: #c9a24a; color: #1a1405; font: 700 1rem 'Inter', sans-serif; cursor: pointer; }
+    .bar button.alt { background: transparent; color: #f3efe6; }
+    .bar p { width: 100%; margin: 0; text-align: center; color: #a8a196; font-size: .85rem; }
+    .sheet { width: 210mm; height: 297mm; margin: 16px auto; background: #f6f1e6; position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; text-align: center; }
+    .pole { width: 100%; height: 14mm; background: repeating-linear-gradient(-45deg, #c0392b 0 9mm, #f6f1e6 9mm 18mm, #1f4e9c 18mm 27mm, #f6f1e6 27mm 36mm); }
+    .pole.bottom { margin-top: auto; }
+    .name { font-family: 'Oswald', sans-serif; font-weight: 700; font-size: 26mm; letter-spacing: .12em; line-height: 1; margin: 10mm 0 0; color: #1b1b1b; }
+    .tag { font-size: 5mm; letter-spacing: .45em; text-transform: uppercase; color: #8a6d2b; margin: 3mm 0 0; }
+    h2 { font-family: 'Oswald', sans-serif; font-size: 13mm; text-transform: uppercase; margin: 8mm 0 0; line-height: 1.05; }
+    h2 span { color: #a5802f; }
+    .sub { font-size: 6mm; margin: 3mm 0 0; color: #444; }
+    .qr { margin: 7mm 0 0; padding: 6mm; background: #fff; border: 1.2mm solid #1b1b1b; border-radius: 6mm; }
+    .qr svg { display: block; width: 66mm; height: 66mm; }
+    .scan { font-weight: 700; font-size: 5.5mm; margin: 5mm 0 0; }
+    .steps { display: flex; gap: 6mm; margin: 7mm 0 0; padding: 0 14mm; }
+    .step { flex: 1; font-size: 4.4mm; line-height: 1.3; }
+    .step b { display: grid; place-items: center; width: 11mm; height: 11mm; margin: 0 auto 2.5mm; border-radius: 50%; background: #1b1b1b; color: #e2c27a; font-family: 'Oswald', sans-serif; font-size: 6mm; }
+    .wa { display: flex; align-items: center; gap: 6mm; margin: 7mm 0 0; padding: 4mm 7mm; border: .6mm dashed #8a8170; border-radius: 5mm; text-align: left; }
+    .wa svg.q { width: 24mm; height: 24mm; flex: none; }
+    .wa p { margin: 0; font-size: 4.6mm; }
+    .wa p b { font-size: 6mm; display: block; }
+    .info { font-size: 4.2mm; color: #444; margin: 6mm 0 0; padding: 0 14mm; }
+    @media print { body { background: none; } .bar { display: none; } .sheet { margin: 0; } }
+    @media screen and (max-width: 840px) { .sheet { zoom: .45; } }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <button id="printBtn">🖨️ Stampa / Salva PDF</button>
+    <button class="alt" id="pngBtn">⬇️ Scarica solo il QR</button>
+    <p>Formato A4. Su telefono: "Stampa" → scegli "Salva come PDF" o la tua stampante.</p>
+  </div>
+
+  <div class="sheet">
+    <div class="pole"></div>
+    <div class="name" id="name">HAIRLAB</div>
+    <div class="tag">Barber shop</div>
+    <h2>Prenota il tuo taglio<br><span>online</span></h2>
+    <p class="sub">In un minuto, quando vuoi, anche a negozio chiuso.</p>
+    <div class="qr" id="qrBook"></div>
+    <p class="scan">📷 Inquadra il codice con la fotocamera del telefono</p>
+    <div class="steps">
+      <div class="step"><b>1</b>Scegli il servizio</div>
+      <div class="step"><b>2</b>Scegli giorno e ora liberi</div>
+      <div class="step"><b>3</b>Conferma su WhatsApp</div>
+    </div>
+    <div class="wa hidden" id="waBox">
+      <div id="qrWa"></div>
+      <p><b>Preferisci scriverci?</b>WhatsApp <span id="waNum"></span><br>Inquadra questo codice o scrivici come sempre.</p>
+    </div>
+    <p class="info" id="info"></p>
+    <div class="pole bottom"></div>
+  </div>
+
+  <script src="assets/qrcode.js"></script>
+  <script type="module">
+    import { sb, configured, waLink, prettyPhone, WEEKDAYS } from './assets/common.js';
+    const url = location.href.split(/[?#]/)[0].replace(/locandina\.html$/, '');
+    const svg = (text, cls = '') => { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }).replace('<svg ', `<svg class="${cls}" `); };
+    document.getElementById('qrBook').innerHTML = svg(url);
+
+    let s = { shop_name: 'Hairlab', whatsapp: '', address: '' }, hours = [];
+    if (configured) {
+      try {
+        const [a, b] = await Promise.all([sb.from('settings').select('*').eq('id', 1).single(), sb.from('opening_hours').select('*').order('weekday').order('start_time')]);
+        if (a.data) s = a.data; if (b.data) hours = b.data;
+      } catch {}
+    }
+    document.getElementById('name').textContent = s.shop_name.toUpperCase();
+    document.title = `Locandina prenotazioni – ${s.shop_name}`;
+    if (s.whatsapp) {
+      document.getElementById('waBox').classList.remove('hidden');
+      document.getElementById('qrWa').innerHTML = svg(waLink(s.whatsapp, `Ciao ${s.shop_name}! Vorrei prenotare un appuntamento.`), 'q');
+      document.getElementById('waNum').textContent = prettyPhone(s.whatsapp);
+    } else document.getElementById('waBox').style.display = 'none';
+    const days = [1, 2, 3, 4, 5, 6, 0].filter((d) => hours.some((h) => h.weekday === d));
+    const fmt = (d) => hours.filter((h) => h.weekday === d).map((h) => `${h.start_time.slice(0, 5)}–${h.end_time.slice(0, 5)}`).join(' / ');
+    const groups = [];
+    for (const d of days) { const f = fmt(d); const g = groups.at(-1); if (g && g.f === f && g.last === (d === 0 ? 6 : d - 1)) { g.last = d; g.to = d; } else groups.push({ from: d, to: d, last: d, f }); }
+    document.getElementById('info').innerHTML = [s.address, groups.map((g) => `${WEEKDAYS[g.from].slice(0, 3)}${g.to !== g.from ? '–' + WEEKDAYS[g.to].slice(0, 3) : ''} ${g.f}`).join(' · ')].filter(Boolean).join('<br>');
+
+    document.getElementById('printBtn').onclick = () => window.print();
+    document.getElementById('pngBtn').onclick = () => {
+      const q = qrcode(0, 'M'); q.addData(url); q.make();
+      const n = q.getModuleCount(), cell = 24, m = 4 * cell, c = document.createElement('canvas');
+      c.width = c.height = n * cell + 2 * m;
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000';
+      for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (q.isDark(r, k)) g.fillRect(m + k * cell, m + r * cell, cell, cell);
+      const a = document.createElement('a'); a.href = c.toDataURL('image/png'); a.download = `qr-prenotazioni-${s.shop_name.toLowerCase()}.png`; a.click();
+    };
+  </script>
+</body>
+</html>

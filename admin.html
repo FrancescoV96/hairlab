@@ -7,12 +7,16 @@
   <meta name="robots" content="noindex">
   <meta name="theme-color" content="#121212">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Hairlab">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💈</text></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Oswald:wght@500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="assets/style.css">
+  <link rel="manifest" href="admin.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 </head>
 <body>
   <div class="pole"></div>
@@ -20,6 +24,7 @@
     <div class="wrap">
       <span class="brand" id="brand">HAIRLAB</span>
       <div class="row">
+        <button class="iconbtn" id="statsTop" aria-label="Statistiche">📊</button>
         <button class="iconbtn" id="refreshBtn" aria-label="Aggiorna">↻</button>
         <button class="iconbtn" id="settingsBtn" aria-label="Impostazioni">⚙️</button>
       </div>
@@ -41,5 +46,6 @@
   </svg>
 
   <script type="module" src="assets/admin.js"></script>
+  <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});</script>
 </body>
 </html>

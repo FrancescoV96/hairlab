@@ -104,7 +104,15 @@ function renderWizard() {
   const w = $('#wizard');
   if (!D.services.some((x) => x.online)) { w.innerHTML = `<p class="muted">Al momento la prenotazione online non è attiva. Scrivici su WhatsApp!</p>`; return; }
   if (st.step === 0) {
-    w.innerHTML = stepsBar() + `<h3>1. Scegli il servizio</h3>` + D.services.filter((x) => x.online).map((x) => `
+    const last = lastChoice();
+    const lastSv = last && D.services.find((x) => x.id === last.service_id && x.online);
+    const lastSt = last?.staff_id ? D.staff.find((x) => x.id === last.staff_id) : null;
+    const mine = myBookings();
+    w.innerHTML = (mine.length ? `<div class="card" style="margin-bottom:16px"><b>Le tue prossime prenotazioni</b>${mine.map((b) => `
+        <div class="row between" style="padding:10px 0;border-bottom:1px solid var(--line)"><span>${cap(fmtDate(b.start_at, { weekday: 'short', day: 'numeric', month: 'short' }))} · ${fmtTime(b.start_at)}<br><span class="small muted">${esc(b.service_name)}</span></span>
+        <a class="btn sm danger" href="?disdici=${b.token}#prenota">Disdici</a></div>`).join('')}</div>` : '')
+      + (lastSv ? `<button class="btn primary block" id="againLast" style="margin-bottom:18px">🔁 Prenota di nuovo: ${esc(lastSv.name)}${lastSt && D.staff.length > 1 ? ' con ' + esc(lastSt.name) : ''}</button>` : '')
+      + stepsBar() + `<h3>1. Scegli il servizio</h3>` + D.services.filter((x) => x.online).map((x) => `
       <button class="choice ${st.service?.id === x.id ? 'sel' : ''}" data-id="${x.id}">
         <span><b>${esc(x.name)}</b><br><span class="muted small">${durLabel(x.duration_min)}</span></span>
         <span class="price" style="font-family:var(--display);font-size:1.3rem;color:var(--gold2)">${priceLabel(x)}</span>
@@ -113,6 +121,10 @@ function renderWizard() {
       st.service = D.services.find((x) => x.id == b.dataset.id); st.slot = null;
       st.step = D.staff.length > 1 ? 1 : 2; renderWizard();
     }));
+    $('#againLast')?.addEventListener('click', () => {
+      Object.assign(st, { service: lastSv, staff: lastSt && lastSt.active ? lastSt : null, day: null, slot: null, step: 2 });
+      renderWizard();
+    });
   } else if (st.step === 1) {
     w.innerHTML = stepsBar() + `<h3>2. Con chi?</h3>
       <button class="choice ${st.staff === null ? 'sel' : ''}" data-id=""><span><b>Primo disponibile</b><br><span class="muted small">Più orari tra cui scegliere</span></span></button>` +
@@ -170,6 +182,11 @@ async function renderWhen(refresh) {
   $('#nextBtn').onclick = () => { st.step = 3; renderWizard(); };
 }
 
+function readLS(k, def) { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch { return def; } }
+function writeLS(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+const lastChoice = () => readLS('hairlab_ultima', null);
+const myBookings = () => readLS('hairlab_prenotazioni', []).filter((b) => new Date(b.start_at) > new Date() && !b.cancelled).sort((a, b) => a.start_at.localeCompare(b.start_at));
+const cancelUrl = (token) => `${location.origin}${location.pathname}?disdici=${token}`;
 function remembered() { try { return JSON.parse(localStorage.getItem('hairlab_cliente') || '{}'); } catch { return {}; } }
 
 function renderData() {
@@ -214,7 +231,9 @@ function renderData() {
         if (error) throw error;
         res = data;
       }
-      try { localStorage.setItem('hairlab_cliente', JSON.stringify({ name, phone: $('#fPhone').value.trim() })); } catch {}
+      writeLS('hairlab_cliente', { name, phone: $('#fPhone').value.trim() });
+      writeLS('hairlab_ultima', { service_id: st.service.id, staff_id: st.staff?.id ?? null });
+      if (res.token) writeLS('hairlab_prenotazioni', [...readLS('hairlab_prenotazioni', []).filter((b) => new Date(b.start_at) > new Date()), { token: res.token, service_name: res.service_name, start_at: res.start_at }]);
       let opened = false;
       if (waWin && !waWin.closed) { try { waWin.location.href = waShop(waMessage(res, name)); opened = true; } catch {} }
       renderResult(res, name, opened);
@@ -257,6 +276,8 @@ function renderResult(res, name, opened = false) {
         <a class="btn wa block" href="${waShop(msg)}" target="_blank" rel="noopener">${WA_ICON} ${opened ? 'Riapri WhatsApp' : 'Invia su WhatsApp'}</a></div>` : ''}
       ${ok ? `<a class="btn block" href="${icsFile(ev)}" download="appuntamento-${s.shop_name.toLowerCase()}.ics">📅 Aggiungi al calendario (con promemoria)</a>
       <a class="btn ghost block" href="${googleCalLink(ev)}" target="_blank" rel="noopener">Google Calendar</a>` : ''}
+      ${res.token ? `<a class="btn ghost block" href="?disdici=${res.token}#prenota">Non puoi più venire? Disdici</a>
+      <p class="small muted center" style="margin-top:4px">Le tue prenotazioni restano anche in alto in questa sezione, su questo telefono.</p>` : ''}
       <button class="btn ghost block" id="againBtn">Nuova prenotazione</button>
       ${configured ? '' : '<p class="small muted center">Modalità anteprima: la prenotazione non è stata salvata.</p>'}
     </div>`;
@@ -264,12 +285,52 @@ function renderResult(res, name, opened = false) {
   $('#prenota').scrollIntoView({ behavior: 'smooth' });
 }
 
+// ---------- disdetta dal link ----------
+async function renderCancel(token) {
+  const w = $('#wizard');
+  const home = () => { history.replaceState(null, '', location.pathname); Object.assign(st, { step: 0, service: null, staff: null, day: null, slot: null }); renderWizard(); };
+  w.innerHTML = '<div class="loader">Cerco la prenotazione…</div>';
+  setTimeout(() => $('#prenota').scrollIntoView(), 50);
+  let b = null;
+  try { if (configured) { const { data, error } = await sb.rpc('get_booking', { p_token: token }); if (error) throw error; b = data; } } catch (e) { toast(errMsg(e), 'err'); }
+  if (!b) { w.innerHTML = `<p class="muted">Prenotazione non trovata. Controlla il link oppure scrivici su WhatsApp.</p><button class="btn block" id="homeBtn">Prenota</button>`; $('#homeBtn').onclick = home; return; }
+  const when = `${fmtDate(b.start_at)} alle ${fmtTime(b.start_at)}`;
+  const s = D.settings;
+  const markLocal = () => writeLS('hairlab_prenotazioni', readLS('hairlab_prenotazioni', []).map((x) => (x.token === token ? { ...x, cancelled: true } : x)));
+  if (b.status === 'cancelled') markLocal();
+  w.innerHTML = `<div class="summary">
+      <div><span class="muted">Servizio</span><b>${esc(b.service_name)}</b></div>
+      <div><span class="muted">Quando</span><b>${cap(when)}</b></div>
+      ${D.staff.length > 1 && b.staff_name ? `<div><span class="muted">Con</span><b>${esc(b.staff_name)}</b></div>` : ''}
+      <div><span class="muted">Stato</span><b>${b.status === 'cancelled' ? '❌ Disdetta' : b.status === 'pending' ? '⏳ Da confermare' : '✅ Confermata'}</b></div>
+    </div>
+    <div class="stack" style="margin-top:18px">
+      ${b.can_cancel ? `<button class="btn danger block" id="doCancel">Disdici questo appuntamento</button>`
+        : b.status !== 'cancelled' ? `<p class="muted small center">È troppo tardi per disdire online: scrivici su WhatsApp.</p>` : ''}
+      ${s.whatsapp && b.status !== 'cancelled' && !b.can_cancel ? `<a class="btn wa block" target="_blank" rel="noopener" href="${waShop(`Ciao ${s.shop_name}, sono ${b.first_name}: non riesco a venire all'appuntamento di ${when}. Scusate!`)}">${WA_ICON} Scrivi al negozio</a>` : ''}
+      <button class="btn ghost block" id="homeBtn">Prenota un altro orario</button>
+    </div>`;
+  $('#homeBtn').onclick = home;
+  $('#doCancel')?.addEventListener('click', async (e) => {
+    if (!confirm('Vuoi davvero disdire questo appuntamento?')) return;
+    e.target.disabled = true;
+    const { error } = await sb.rpc('cancel_booking', { p_token: token });
+    if (error) { e.target.disabled = false; return toast(errMsg(error), 'err'); }
+    markLocal();
+    w.innerHTML = `<div class="result"><div class="big">👋</div><h3 style="margin-top:12px">Appuntamento disdetto</h3><p class="muted">L'orario è di nuovo libero per altri clienti. Grazie per averci avvisato!</p></div>
+      <div class="stack">${s.whatsapp ? `<a class="btn wa block" target="_blank" rel="noopener" href="${waShop(`Ciao ${s.shop_name}, sono ${b.first_name}: ho disdetto l'appuntamento di ${when}. Grazie!`)}">${WA_ICON} Avvisa il negozio</a>` : ''}
+      <button class="btn primary block" id="homeBtn2">Prenota un altro orario</button></div>`;
+    $('#homeBtn2').onclick = home;
+  });
+}
+
 // ---------- avvio ----------
 (async () => {
   try {
     await loadAll();
     renderStatic();
-    renderWizard();
+    const token = new URLSearchParams(location.search).get('disdici');
+    if (token && /^[0-9a-f-]{36}$/i.test(token)) renderCancel(token); else renderWizard();
     if (!configured) toast('Anteprima con dati di esempio');
   } catch (e) {
     $('#wizard').innerHTML = `<p class="muted">Impossibile caricare le prenotazioni (${esc(errMsg(e))}). Riprova tra poco o scrivici su WhatsApp.</p>`;

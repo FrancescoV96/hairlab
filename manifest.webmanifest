@@ -1,0 +1,29 @@
+{
+ "lang": "it",
+ "display": "standalone",
+ "background_color": "#121212",
+ "theme_color": "#121212",
+ "scope": "./",
+ "icons": [
+  {
+   "src": "icons/icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icons/icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icons/icon-maskable-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ],
+ "id": "hairlab-prenota",
+ "name": "Hairlab – Prenota",
+ "short_name": "Hairlab",
+ "start_url": "./"
+}

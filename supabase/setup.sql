@@ -266,7 +266,7 @@ select * from (values
 where not exists (select 1 from public.services);
 
 insert into public.staff (name, sort)
-select 'Barbiere 1', 1 where not exists (select 1 from public.staff);
+select 'Andrea', 1 where not exists (select 1 from public.staff);
 
 -- Mar–Sab 9:00–13:00 e 15:30–20:00 (lunedì e domenica chiuso)
 insert into public.opening_hours (weekday, start_time, end_time)

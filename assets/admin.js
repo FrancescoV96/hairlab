@@ -104,7 +104,8 @@ async function refreshBadges() {
     const t = addDays(todayStr(), 1);
     const rem = await sb.from('appointments').select('id', { count: 'exact', head: true }).eq('status', 'confirmed').eq('reminder_sent', false)
       .gte('start_at', zoned(t, 0).toISOString()).lt('start_at', zoned(addDays(t, 1), 0).toISOString());
-    for (const [el, n] of [[$('#reqDot'), req.count], [$('#remDot'), rem.count]]) { el.textContent = n; el.classList.toggle('hidden', !n); }
+    const dis = await sb.from('appointments').select('id', { count: 'exact', head: true }).eq('cancelled_by', 'client').eq('cancel_seen', false);
+    for (const [el, n] of [[$('#reqDot'), (req.count || 0) + (dis.count || 0)], [$('#remDot'), rem.count]]) { el.textContent = n; el.classList.toggle('hidden', !n); }
   } catch {}
 }
 
@@ -115,10 +116,12 @@ function go(v, arg) {
   current = v;
   $$('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
   window.scrollTo(0, 0);
-  ({ agenda: renderAgenda, richieste: renderRequests, nuovo: renderForm, promemoria: renderReminders, clienti: renderClients, impostazioni: renderSettings })[v](arg);
+  ({ agenda: renderAgenda, richieste: renderRequests, statistiche: renderStats, nuovo: renderForm, promemoria: renderReminders, clienti: renderClients, impostazioni: renderSettings })[v](arg);
 }
 $$('#tabbar button').forEach((b) => (b.onclick = () => go(b.dataset.v)));
 $('#settingsBtn').onclick = () => go('impostazioni');
+$('#statsTop').onclick = () => go('statistiche');
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.__installPrompt = e; });
 $('#refreshBtn').onclick = async () => { await loadBase(); go(current); refreshBadges(); toast('Aggiornato'); };
 
 // =====================================================================
@@ -128,7 +131,8 @@ const TPL = { confirm: 'msg_confirm', pending: 'msg_pending', reminder: 'msg_rem
 const FLAG = { confirm: 'confirm_sent', reminder: 'reminder_sent' };
 const TITLE = { ask: 'Chiedi conferma al cliente', confirm: 'Invia conferma', pending: 'Avvisa: richiesta ricevuta', reminder: 'Invia promemoria', cancel: 'Avvisa dell\'annullamento' };
 const ASK_TPL = 'Ciao {nome}, abbiamo ricevuto una prenotazione online a tuo nome da {negozio}: {servizio}, {data} alle {ora}. Ce la confermi? Grazie!';
-const messageFor = (a, kind) => fillTemplate(kind === 'ask' ? ASK_TPL : D.settings[TPL[kind]], msgVars(a, D.settings, staffName(a.staff_id)));
+const linkVars = (a) => ({ link_prenota: publicUrl(), link_disdetta: a?.cancel_token ? `${publicUrl()}?disdici=${a.cancel_token}` : publicUrl() });
+const messageFor = (a, kind) => fillTemplate(kind === 'ask' ? ASK_TPL : D.settings[TPL[kind]], { ...msgVars(a, D.settings, staffName(a.staff_id)), ...linkVars(a) });
 
 /** Finestra con messaggio modificabile + tasto WhatsApp. */
 function sendWa(a, kind, after) {
@@ -149,7 +153,8 @@ function sendWa(a, kind, after) {
 
 async function setStatus(a, status, after) {
   const patch = { status };
-  if (status === 'confirmed') patch.confirm_sent = false;
+  if (status === 'confirmed') Object.assign(patch, { confirm_sent: false, cancelled_by: null, cancelled_at: null });
+  if (status === 'cancelled') Object.assign(patch, { cancelled_by: 'barber', cancelled_at: new Date().toISOString(), cancel_seen: true });
   const { error } = await sb.from('appointments').update(patch).eq('id', a.id);
   if (error) return toast(errMsg(error), 'err');
   a.status = status;
@@ -251,6 +256,8 @@ async function renderRequests() {
   let list;
   try { list = (await apptsBetween(t, addDays(t, 13))).filter((a) => a.status !== 'cancelled' && new Date(a.end_at) > new Date()); }
   catch (e) { view.innerHTML = `<p class="empty">${esc(errMsg(e))}</p>`; return; }
+  let disd = [];
+  try { disd = must(await sb.from('appointments').select('*, clients(id,name,phone,notes)').eq('cancelled_by', 'client').eq('cancel_seen', false).order('start_at')); } catch {}
   if (current !== 'richieste') return;
   const pend = list.filter((a) => a.status === 'pending');
   const check = list.filter((a) => a.status === 'confirmed' && a.source === 'online' && !a.confirm_sent);
@@ -262,6 +269,11 @@ async function renderRequests() {
       <div><b>${pend.length}</b><span>da approvare</span></div>
       <div><b>${list.length}</b><span>prossimi 14 giorni</span></div>
     </div>
+
+    ${disd.length ? `<div class="section-title">❌ Disdette dai clienti (${disd.length})</div>
+    <p class="small muted">Questi clienti hanno disdetto dal link: l'orario è già tornato libero.</p>
+    <div class="cards">${disd.map((a) => `<div class="card row between" data-dis="${a.id}"><span><b>${esc(a.clients?.name)}</b><br><span class="small muted">${cap(shortDay(local(a.start_at).date))} · ${fmtTime(a.start_at)} · ${esc(a.service_name)}</span></span>
+      <span class="row" style="flex-wrap:nowrap"><a class="iconbtn wa" href="${waLink(a.clients?.phone, '')}" target="_blank" rel="noopener"><svg class="icon" viewBox="0 0 24 24"><use href="#wa-icon"/></svg></a><button class="btn sm primary" data-seen="${a.id}">✓ Visto</button></span></div>`).join('')}</div>` : ''}
 
     <div class="section-title">⚠️ Da verificare (${check.length})</div>
     <p class="small muted">Prenotazioni fatte online. Controlla di aver ricevuto il messaggio WhatsApp del cliente: se è tutto ok tocca <b>✓ Ok</b>, se qualcosa non ti torna tocca <b>Scrivi</b> o annullala.</p>
@@ -281,6 +293,7 @@ async function renderRequests() {
         <a class="iconbtn wa" href="${waLink(a.clients?.phone, '')}" target="_blank" rel="noopener" aria-label="Scrivi"><svg class="icon" viewBox="0 0 24 24"><use href="#wa-icon"/></svg></a>
       </div>`).join('')}`).join('') : '<div class="empty"><div class="big">📭</div><p>Nessun appuntamento nei prossimi 14 giorni.</p></div>'}`;
   bindCards(list, renderRequests);
+  $$('[data-seen]').forEach((b) => (b.onclick = async () => { await sb.from('appointments').update({ cancel_seen: true }).eq('id', b.dataset.seen); refreshBadges(); renderRequests(); }));
   $$('.list-item[data-day]').forEach((el) => (el.onclick = (e) => { if (e.target.closest('a')) return; agendaDay = el.dataset.day; go('agenda'); }));
 }
 
@@ -451,19 +464,47 @@ async function renderReminders() {
 // =====================================================================
 //  CLIENTI
 // =====================================================================
+let clientTab = 'tutti';
 async function renderClients(q = '') {
   view.innerHTML = `<h2>Clienti</h2>
+    <div class="chips" style="margin-bottom:12px"><button class="chip" data-ct="tutti">Tutti</button><button class="chip" data-ct="richiamare">📞 Da richiamare <span id="recN"></span></button></div>
     <div class="row"><input id="q" class="grow" placeholder="Cerca nome o telefono…" value="${esc(q)}"><button class="btn primary" id="addC" style="flex:none">＋</button></div>
     <div id="cList"><div class="loader">Caricamento…</div></div>`;
-  try { await loadClients(); } catch (e) { $('#cList').innerHTML = esc(errMsg(e)); return; }
+  let visits;
+  try {
+    await loadClients();
+    visits = must(await sb.from('appointments').select('client_id,start_at,status').neq('status', 'cancelled'));
+  } catch (e) { $('#cList').innerHTML = esc(errMsg(e)); return; }
+  const now = Date.now();
+  const info = {};
+  for (const v of visits) {
+    const i = (info[v.client_id] ||= { last: null, next: null, n: 0 });
+    const t = new Date(v.start_at).getTime();
+    if (t < now) { i.n++; if (!i.last || t > i.last) i.last = t; } else if (!i.next || t < i.next) i.next = t;
+  }
+  const weeks = D.settings.recall_weeks || 5;
+  const toRecall = D.clients.filter((c) => { const i = info[c.id]; return i?.last && !i.next && now - i.last > weeks * 7 * 864e5; })
+    .sort((x, y) => info[x.id].last - info[y.id].last);
+  $('#recN').textContent = toRecall.length ? `(${toRecall.length})` : '';
+  const ago = (t) => { const d = Math.floor((now - t) / 864e5); return d < 14 ? `${d} giorni fa` : d < 60 ? `${Math.floor(d / 7)} settimane fa` : `${Math.floor(d / 30)} mesi fa`; };
+
   const draw = () => {
+    $$('[data-ct]').forEach((c) => c.classList.toggle('sel', c.dataset.ct === clientTab));
     const s = $('#q').value.trim().toLowerCase(), sd = s.replace(/\D/g, '');
-    const res = D.clients.filter((c) => !s || c.name.toLowerCase().includes(s) || (sd.length >= 3 && c.phone.includes(sd)));
-    $('#cList').innerHTML = `<p class="small muted">${res.length} clienti</p>` + (res.length ? res.map((c) => `
-      <div class="list-item" data-id="${c.id}"><div class="grow"><b>${esc(c.name)}</b><br><span class="small muted">${esc(prettyPhone(c.phone))} · ${c.appointments?.[0]?.count ?? 0} appuntamenti</span></div><span class="muted">›</span></div>`).join('')
-      : '<div class="empty">Nessun cliente trovato.</div>');
-    $$('#cList .list-item').forEach((el) => (el.onclick = () => clientModal(D.clients.find((c) => c.id == el.dataset.id))));
+    const base = clientTab === 'richiamare' ? toRecall : D.clients;
+    const res = base.filter((c) => !s || c.name.toLowerCase().includes(s) || (sd.length >= 3 && c.phone.includes(sd)));
+    const head = clientTab === 'richiamare'
+      ? `<p class="small muted">Clienti che non vengono da più di ${weeks} settimane e non hanno appuntamenti in programma. Tocca <b>Invita</b>: si apre WhatsApp con il messaggio pronto. (Le settimane si cambiano in ⚙️ → Negozio.)</p>`
+      : `<p class="small muted">${res.length} clienti</p>`;
+    $('#cList').innerHTML = head + (res.length ? res.map((c) => {
+      const i = info[c.id] || {};
+      const sub = clientTab === 'richiamare' ? `Ultima visita: ${ago(i.last)}` : `${esc(prettyPhone(c.phone))} · ${i.n || 0} visite${i.next ? ' · 📅 ' + shortDay(local(i.next).date) : ''}`;
+      const btn = clientTab === 'richiamare' ? `<a class="btn sm wa" data-recall="${c.id}" target="_blank" rel="noopener" href="${waLink(c.phone, fillTemplate(D.settings.msg_recall || '', { nome: c.name.split(' ')[0], negozio: D.settings.shop_name, link_prenota: publicUrl() }))}">${waIcon} Invita</a>` : '<span class="muted">›</span>';
+      return `<div class="list-item" data-id="${c.id}"><div class="grow"><b>${esc(c.name)}</b><br><span class="small muted">${sub}</span></div>${btn}</div>`;
+    }).join('') : `<div class="empty">${clientTab === 'richiamare' ? '🎉 Nessun cliente da richiamare.' : 'Nessun cliente trovato.'}</div>`);
+    $$('#cList .list-item').forEach((el) => (el.onclick = (e) => { if (e.target.closest('a')) return; clientModal(D.clients.find((c) => c.id == el.dataset.id)); }));
   };
+  $$('[data-ct]').forEach((c) => (c.onclick = () => { clientTab = c.dataset.ct; draw(); }));
   $('#q').oninput = draw;
   $('#addC').onclick = () => clientModal(null);
   draw();
@@ -507,6 +548,79 @@ async function clientModal(c) {
 }
 
 // =====================================================================
+//  STATISTICHE
+// =====================================================================
+let statsMonth = todayStr().slice(0, 7);
+const monthShift = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(Date.UTC(y, m - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const monthEnd = (ym) => addDays(monthShift(ym, 1) + '-01', -1);
+
+async function renderStats() {
+  $$('#tabbar button').forEach((b) => b.classList.remove('on'));
+  const ym = statsMonth;
+  const label = fmtDate(ym + '-15', { month: 'long', year: 'numeric' });
+  view.innerHTML = `<h2>Statistiche</h2>
+    <div class="datebar"><button class="iconbtn" id="prev">‹</button><div class="title">${label}</div><button class="iconbtn" id="next">›</button></div>
+    <div id="stBody"><div class="loader">Calcolo…</div></div>`;
+  $('#prev').onclick = () => { statsMonth = monthShift(ym, -1); renderStats(); };
+  $('#next').onclick = () => { statsMonth = monthShift(ym, 1); renderStats(); };
+  let cur, prev, newClients;
+  try {
+    [cur, prev] = await Promise.all([apptsBetween(ym + '-01', monthEnd(ym)), apptsBetween(monthShift(ym, -1) + '-01', monthEnd(monthShift(ym, -1)))]);
+    newClients = (await sb.from('clients').select('id', { count: 'exact', head: true }).gte('created_at', zoned(ym + '-01', 0).toISOString()).lt('created_at', zoned(monthShift(ym, 1) + '-01', 0).toISOString())).count || 0;
+  } catch (e) { $('#stBody').innerHTML = esc(errMsg(e)); return; }
+  if (statsMonth !== ym || current !== 'statistiche') return;
+  const ok = (l) => l.filter((a) => a.status === 'confirmed');
+  const inc = (l) => ok(l).reduce((t, a) => t + Number(a.price || 0), 0);
+  const c = ok(cur), p = ok(prev);
+  const delta = (x, y) => (y ? `<small style="color:${x >= y ? '#7be39b' : '#ff8a7d'}">${x >= y ? '▲' : '▼'} ${Math.abs(Math.round((x - y) / y * 100))}%</small>` : '<small>&nbsp;</small>');
+  const group = (keyFn) => { const m = new Map(); for (const a of c) { const k = keyFn(a); const g = m.get(k) || { n: 0, e: 0 }; g.n++; g.e += Number(a.price || 0); m.set(k, g); } return m; };
+  const bars = (entries, fmt) => { const max = Math.max(1, ...entries.map(([, g]) => g.n)); return entries.map(([k, g]) => `
+    <div style="margin:8px 0"><div class="row between small"><span>${esc(k)}</span><span class="muted">${fmt(g)}</span></div>
+    <div style="height:10px;background:var(--line);border-radius:5px;overflow:hidden"><div style="height:100%;width:${(g.n / max) * 100}%;background:var(--gold)"></div></div></div>`).join(''); };
+  const bySvc = [...group((a) => a.service_name || '—')].sort((a, b) => b[1].n - a[1].n);
+  const byDay = [1, 2, 3, 4, 5, 6, 0].map((d) => [WEEKDAYS[d], group((a) => weekday(local(a.start_at).date)).get(d) || { n: 0, e: 0 }]).filter(([, g]) => g.n);
+  const byHour = [...group((a) => { const h = Math.floor(local(a.start_at).minutes / 60); return `${String(h).padStart(2, '0')}:00`; })].sort();
+  const online = c.filter((a) => a.source === 'online').length;
+  const dis = cur.filter((a) => a.status === 'cancelled').length;
+  const uniq = new Set(c.map((a) => a.client_id)).size;
+  $('#stBody').innerHTML = !c.length && !dis ? '<div class="empty"><div class="big">📊</div><p>Nessun appuntamento in questo mese.</p></div>' : `
+    <div class="kpi"><div><b>${euro(inc(cur))}</b><span>incasso</span>${delta(inc(cur), inc(prev))}</div>
+      <div><b>${c.length}</b><span>appuntamenti</span>${delta(c.length, p.length)}</div>
+      <div><b>${euro(c.length ? inc(cur) / c.length : 0)}</b><span>scontrino medio</span><small>&nbsp;</small></div></div>
+    <div class="kpi"><div><b>${uniq}</b><span>clienti diversi</span></div><div><b>${newClients}</b><span>clienti nuovi</span></div>
+      <div><b>${c.length ? Math.round(online / c.length * 100) : 0}%</b><span>prenotati online</span></div></div>
+    <p class="small muted">Disdetti o annullati nel mese: <b>${dis}</b>. L'incasso è una stima dai prezzi del listino degli appuntamenti confermati${ym === todayStr().slice(0, 7) ? ', compresi quelli ancora da fare' : ''}.</p>
+    <div class="section-title">Servizi più richiesti</div><div class="card">${bars(bySvc, (g) => `${g.n} · ${euro(g.e)}`)}</div>
+    <div class="section-title">Giorni più pieni</div><div class="card">${bars(byDay, (g) => `${g.n} ${g.n === 1 ? "appuntamento" : "appuntamenti"}`)}</div>
+    <div class="section-title">Orari più richiesti</div><div class="card">${bars(byHour, (g) => `${g.n}`)}</div>`;
+}
+
+// ---------- esportazione (CSV per Excel) ----------
+function downloadCsv(name, rows) {
+  const cell = (v) => { const t = String(v ?? ''); return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const csv = '\ufeff' + rows.map((r) => r.map(cell).join(';')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
+async function exportClients() {
+  try {
+    await loadClients();
+    downloadCsv(`hairlab-clienti-${todayStr()}.csv`, [['Nome', 'Telefono', 'Note', 'Appuntamenti', 'Cliente dal'],
+      ...D.clients.map((c) => [c.name, prettyPhone(c.phone), c.notes, c.appointments?.[0]?.count ?? 0, fmtDate(c.created_at, { day: '2-digit', month: '2-digit', year: 'numeric' })])]);
+  } catch (e) { toast(errMsg(e), 'err'); }
+}
+async function exportAppointments() {
+  try {
+    const all = must(await sb.from('appointments').select('*, clients(name,phone)').order('start_at'));
+    const st = { confirmed: 'Confermato', pending: 'Da approvare', cancelled: 'Annullato' };
+    downloadCsv(`hairlab-appuntamenti-${todayStr()}.csv`, [['Data', 'Ora', 'Cliente', 'Telefono', 'Servizio', 'Prezzo', 'Barbiere', 'Stato', 'Origine', 'Note'],
+      ...all.map((a) => [fmtDate(a.start_at, { day: '2-digit', month: '2-digit', year: 'numeric' }), fmtTime(a.start_at), a.clients?.name, prettyPhone(a.clients?.phone), a.service_name,
+        a.price != null ? String(a.price).replace('.', ',') : '', staffName(a.staff_id), st[a.status] + (a.cancelled_by === 'client' ? ' (dal cliente)' : ''), a.source === 'online' ? 'Online' : 'Barbiere', a.notes])]);
+  } catch (e) { toast(errMsg(e), 'err'); }
+}
+
+// =====================================================================
 //  IMPOSTAZIONI
 // =====================================================================
 function publicUrl() { return location.href.split('#')[0].replace(/admin\.html.*$/, ''); }
@@ -521,7 +635,18 @@ function renderSettings() {
 
     <div class="card"><b>Link per i clienti</b><p class="small muted" style="word-break:break-all;margin:6px 0 12px">${esc(publicUrl())}</p>
       <div class="row"><button class="btn sm" id="copyLink">Copia link</button>
-      <a class="btn sm wa" target="_blank" rel="noopener" href="${waLink('', `Da oggi puoi prenotare da ${s.shop_name} anche online, in un minuto: ${publicUrl()} 💈`)}">${waIcon} Condividi</a></div></div>
+      <a class="btn sm wa" target="_blank" rel="noopener" href="${waLink('', `Ciao! 💈 Da oggi da ${s.shop_name} puoi prenotare anche online, in un minuto e quando vuoi: ${publicUrl()}\nScegli il servizio e l'orario libero, e ricevi la conferma su WhatsApp. Se preferisci, puoi sempre scriverci o chiamarci come al solito. Ti aspettiamo!`)}">${waIcon} Annuncia ai clienti</a>
+      <a class="btn sm" href="locandina.html" target="_blank" rel="noopener">🖨️ Locandina con QR</a></div></div>
+
+    <div class="card" style="margin-top:10px"><b>📱 Il gestionale come app sul telefono</b>
+      <p class="small muted" style="margin:6px 0 0">${/iphone|ipad/i.test(navigator.userAgent)
+        ? 'Su iPhone: apri questa pagina con <b>Safari</b>, tocca il tasto <b>Condividi</b> (il quadrato con la freccia in su) e scegli <b>Aggiungi alla schermata Home</b>. Comparirà l\'icona Hairlab.'
+        : 'Su Android: apri questa pagina con <b>Chrome</b>, tocca i <b>tre puntini ⋮</b> in alto a destra e scegli <b>Installa app</b> (o <b>Aggiungi a schermata Home</b>).'}</p>
+      ${window.__installPrompt ? '<button class="btn sm primary" id="installBtn" style="margin-top:10px">Installa ora</button>' : ''}</div>
+
+    <div class="section-title">Statistiche e dati</div>
+    <div class="row"><button class="btn sm grow" id="statsBtn">📊 Statistiche</button><button class="btn sm grow" id="expC">⬇️ Esporta clienti</button><button class="btn sm grow" id="expA">⬇️ Esporta appuntamenti</button></div>
+    <p class="small muted">I file si aprono con Excel o Google Fogli: tienili come copia di sicurezza.</p>
 
     <div class="section-title">Negozio</div>
     <div class="card"><div class="row between"><div><b>${esc(s.shop_name)}</b><br><span class="small muted">WhatsApp: ${s.whatsapp ? esc(prettyPhone(s.whatsapp)) : '<span style="color:#ff8a7d">da inserire!</span>'}<br>${esc(s.address || 'Indirizzo non inserito')}</span></div>
@@ -556,6 +681,10 @@ function renderSettings() {
 
   $('#copyLink').onclick = async () => { try { await navigator.clipboard.writeText(publicUrl()); toast('Link copiato', 'ok'); } catch { prompt('Copia il link:', publicUrl()); } };
   $('#editShop').onclick = shopModal;
+  $('#installBtn')?.addEventListener('click', () => window.__installPrompt.prompt());
+  $('#statsBtn').onclick = () => go('statistiche');
+  $('#expC').onclick = exportClients;
+  $('#expA').onclick = exportAppointments;
   $('#editMsg').onclick = msgModal;
   $$('[data-sv]').forEach((el) => (el.onclick = () => serviceModal(D.services.find((x) => x.id == el.dataset.sv))));
   $('#addSv').onclick = () => serviceModal(null);
@@ -589,6 +718,7 @@ function shopModal() {
     <div class="grid2">
       <div><label>Intervallo orari (min)</label><select id="slot_minutes">${[10, 15, 20, 30].map((v) => `<option ${v === s.slot_minutes ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
       <div><label>Appuntamenti a settimana senza approvazione</label><input id="weekly_limit" type="number" min="0" max="7" value="${s.weekly_limit}"></div>
+      ${'recall_weeks' in s ? `<div><label>"Da richiamare" dopo (settimane)</label><input id="recall_weeks" type="number" min="2" max="26" value="${s.recall_weeks}"></div>` : ''}
       <div><label>Prenotabile fino a (giorni)</label><input id="booking_days" type="number" min="1" max="180" value="${s.booking_days}"></div>
       <div><label>Preavviso minimo (min)</label><input id="min_notice_minutes" type="number" min="0" max="2880" step="15" value="${s.min_notice_minutes}"></div>
     </div>
@@ -599,15 +729,16 @@ function shopModal() {
     save(sb.from('settings').update({
       shop_name: v('shop_name') || 'Hairlab', whatsapp: normalizePhone(v('whatsapp')), phone_display: v('phone_display'), address: v('address'), instagram: v('instagram'),
       slot_minutes: +v('slot_minutes'), weekly_limit: +v('weekly_limit'), booking_days: +v('booking_days'), min_notice_minutes: +v('min_notice_minutes'),
+      ...('recall_weeks' in s ? { recall_weeks: +v('recall_weeks') || 5 } : {}),
     }).eq('id', 1), m);
   };
 }
 
 function msgModal() {
   const s = D.settings;
-  const fields = [['msg_confirm', 'Conferma'], ['msg_pending', 'Richiesta ricevuta (da approvare)'], ['msg_reminder', 'Promemoria del giorno prima'], ['msg_cancel', 'Annullamento']];
+  const fields = [['msg_confirm', 'Conferma'], ['msg_pending', 'Richiesta ricevuta (da approvare)'], ['msg_reminder', 'Promemoria del giorno prima'], ['msg_cancel', 'Annullamento'], ...('msg_recall' in s ? [['msg_recall', 'Invito clienti da richiamare']] : [])];
   const m = modal(`<h3>Messaggi WhatsApp</h3>
-    <p class="small muted">Parole che vengono sostituite in automatico: <b>{nome} {servizio} {data} {ora} {barbiere} {negozio} {indirizzo} {prezzo}</b></p>
+    <p class="small muted">Parole che vengono sostituite in automatico: <b>{nome} {servizio} {data} {ora} {barbiere} {negozio} {indirizzo} {prezzo} {link_disdetta} {link_prenota}</b></p>
     <form class="stack" id="f">${fields.map(([k, l]) => `<div><label>${l}</label><textarea id="${k}" rows="4">${esc(s[k])}</textarea></div>`).join('')}
     <button class="btn primary block">Salva</button></form>`);
   $('#f', m).onsubmit = (e) => { e.preventDefault(); save(sb.from('settings').update(Object.fromEntries(fields.map(([k]) => [k, $('#' + k, m).value]))).eq('id', 1), m); };

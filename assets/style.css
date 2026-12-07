@@ -17,7 +17,7 @@
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.5 var(--font); }
+body { margin: 0; padding-top: env(safe-area-inset-top); background: var(--bg); color: var(--text); font: 17px/1.5 var(--font); }
 body.noscroll { overflow: hidden; }
 a { color: var(--gold2); }
 h1, h2, h3 { font-family: var(--display); font-weight: 600; letter-spacing: .02em; line-height: 1.15; margin: 0 0 .5em; }
