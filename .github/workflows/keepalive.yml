@@ -1,0 +1,39 @@
+# Tiene sveglio il database Supabase gratuito (si mette in pausa dopo 1 settimana senza uso)
+# e mantiene attivo il repository (GitHub sospende i controlli programmati dopo 60 giorni senza modifiche).
+name: Tieni attivo il database
+
+on:
+  schedule:
+    - cron: '17 6 */3 * *'   # ogni 3 giorni, alle 6:17 UTC
+  workflow_dispatch:          # avvio manuale dalla scheda Actions
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Interroga il database
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" \
+            "https://jvsfumiyphuuntbidlom.supabase.co/rest/v1/settings?select=shop_name&limit=1" \
+            -H "apikey: sb_publishable_I8gOkeAHoKIZk19CqaDS2g_8B8GAX5c")
+          echo "Risposta del database: $code"
+          test "$code" = "200"
+
+      - uses: actions/checkout@v4
+
+      - name: Registra l'ultimo controllo (una volta al mese)
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt 2592000 ]; then
+            date -u +"%Y-%m-%d %H:%M UTC" > .github/ultimo-controllo.txt
+            git config user.name "hairlab-bot"
+            git config user.email "hairlab-bot@users.noreply.github.com"
+            git add .github/ultimo-controllo.txt
+            git commit -m "Controllo automatico database"
+            git push
+          else
+            echo "Repository già attivo di recente: nessuna modifica."
+          fi
