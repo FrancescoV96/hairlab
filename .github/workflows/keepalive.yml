@@ -21,11 +21,11 @@ jobs:
           KEY="sb_publishable_I8gOkeAHoKIZk19CqaDS2g_8B8GAX5c"
           ok=0
           for path in "settings?select=*" "services?select=*" "staff?select=*" "opening_hours?select=*" "closures?select=*"; do
-            code=$(curl -s -o /dev/null -w "%{http_code}" "$URL/$path" -H "apikey: $KEY" -H "Authorization: Bearer $KEY")
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$URL/$path" -H "apikey: $KEY")
             echo "$path -> $code"; [ "$code" = "200" ] && ok=$((ok+1))
           done
           today=$(date -u +%F); later=$(date -u -d '+30 days' +%F)
-          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$URL/rpc/get_busy" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" \
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$URL/rpc/get_busy" -H "apikey: $KEY" \
             -H "Content-Type: application/json" -d "{\"p_from\":\"$today\",\"p_to\":\"$later\"}")
           echo "rpc get_busy -> $code"; [ "$code" = "200" ] && ok=$((ok+1))
           echo "Richieste riuscite: $ok su 6"
