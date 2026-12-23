@@ -101,7 +101,20 @@ function back() {
 }
 const backBtn = () => `<button class="btn ghost sm" id="backBtn">← Indietro</button>`;
 
+// dopo ogni cambio di passo riporta in vista l'inizio della prenotazione
+let lastStep = null;
+function keepInView() {
+  const el = $('#prenota');
+  if (!el) return;
+  const top = el.getBoundingClientRect().top;
+  if (top < 0 || top > window.innerHeight * 0.35) {
+    const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
+  }
+}
 function renderWizard() {
+  if (lastStep !== null && lastStep !== st.step) setTimeout(keepInView, 30);
+  lastStep = st.step;
   const w = $('#wizard');
   if (!D.services.some((x) => x.online)) { w.innerHTML = `<p class="muted">Al momento la prenotazione online non è attiva. Scrivici su WhatsApp!</p>`; return; }
   if (st.step === 0) {
@@ -179,6 +192,7 @@ async function renderWhen(refresh) {
     st.slot = slotsFor(st.day).find((s) => s.minutes == b.dataset.m);
     w.querySelectorAll('.slot').forEach((x) => x.classList.toggle('sel', x === b));
     $('#nextBtn').disabled = false;
+    $('#nextBtn').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }));
   $('#backBtn').onclick = back;
   $('#nextBtn').onclick = () => { st.step = 3; renderWizard(); };
